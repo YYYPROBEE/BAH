@@ -74,6 +74,25 @@ export function viewKey(frame) {
   return frameKey(frame)
 }
 
+/**
+ * BAH-2026-11-29-006：帧内容等价判定（**渲染层专用**）。
+ *
+ * 快照替换 / 重连补发会产生"新对象、同业务内容"的帧——对象身份不是业务变化。
+ * 渲染层据此保留原节点：选择题的 `picked/inFlight` 存在 DOM 闭包里，
+ * 同内容重建会把它抹掉、恢复可点，等于给重复提交开门。
+ *
+ * 归约层不得用它去重（归约的幂等键是 seq / frameKey，不是内容）。
+ */
+export function sameFrameContent(a, b) {
+  if (a === b) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  try {
+    return JSON.stringify(a) === JSON.stringify(b)
+  } catch {
+    return false
+  }
+}
+
 /** 造仓库。 */
 export function createStore() {
   /** 键 → 帧。 */
@@ -92,6 +111,10 @@ export function createStore() {
   let handoffWarn = null
   /** 快照里的会话号（服务重启后会变；装配层据此提示"会话已重置"）。 */
   let sessionId = null
+  /** BAH-2026-11-29-008：已应用的 delta 幂等键（turn 边界 / 快照 / reset 清空）。 */
+  const seenDeltas = new Set()
+  /** BAH-2026-11-29-008：归约入口的 seq 单调闸（重复 / 乱序 / 回退帧直接丢弃）。 */
+  let lastSeq = 0
 
   const listeners = new Set()
 
@@ -122,11 +145,19 @@ export function createStore() {
   /** 应用一帧。 */
   function apply(frame) {
     if (frame.kind === 'snapshot') {
+      const incoming =
+        typeof frame.sessionId === 'string' && frame.sessionId.length > 0 ? frame.sessionId : null
+      const snapshotSeq = maxSeqOf(frame.frames)
+      // BAH-2026-11-29-008：同一会话代次的旧快照不得把状态回退（重连乱序到达）；
+      // 新代（sessionId 变化）才允许显式重置。
+      if (incoming !== null && incoming === sessionId && snapshotSeq < lastSeq) return
       frames.clear()
       order = []
       handoff = null
       handoffWarn = null
-      sessionId = typeof frame.sessionId === 'string' && frame.sessionId.length > 0 ? frame.sessionId : null
+      seenDeltas.clear()
+      lastSeq = snapshotSeq
+      sessionId = incoming
       for (const item of frame.frames) put(item)
       streamText = ''
       emit()
@@ -134,9 +165,22 @@ export function createStore() {
     }
 
     if (frame.kind === 'delta') {
+      // BAH-2026-11-29-008：delta 按稳定 ID 去重（K-01）。
+      // 同一片补发两次不得拼出重复正文；没有 deltaId 时保持原行为（旧服务端兼容）。
+      if (typeof frame.deltaId === 'string') {
+        if (seenDeltas.has(frame.deltaId)) return
+        seenDeltas.add(frame.deltaId)
+      }
       streamText += frame.text
       emit()
       return
+    }
+
+    // BAH-2026-11-29-008：归约入口的单调闸——只推进 maxSeq 不够，
+    // 重复/乱序/回退的帧会把工具与资金状态拉回旧值（显示层账实不一致）。
+    if (typeof frame.seq === 'number') {
+      if (frame.seq <= lastSeq) return
+      lastSeq = frame.seq
     }
 
     put(frame)
@@ -144,7 +188,11 @@ export function createStore() {
     // - `turn/end` 可能是 `failed` / `aborted` / `guard-stopped`，没有权威助手消息来收口，
     //   不在这里清就是"半句话永久残留"，下一轮 delta 还会接在它后面；
     // - `turn/start` 是新一轮的边界，上一轮的残稿不该跨轮活着。
-    if (frame.kind === 'turn') streamText = ''
+    if (frame.kind === 'turn') {
+      streamText = ''
+      // BAH-008：delta 幂等键只在当轮有效（新轮可能复用流序号）
+      seenDeltas.clear()
+    }
     // 权威**助手**消息到达 → 丢弃草稿（避免"半句话永久残留"）。
     // 不能用任意 message 清：运行时上下文 / 纠正文本也是 message，会把正在生成的草稿抹掉。
     if (frame.kind === 'message' && frame.role === 'assistant') streamText = ''
@@ -180,10 +228,21 @@ export function createStore() {
     handoff = null
     handoffWarn = null
     sessionId = null
+    seenDeltas.clear()
+    lastSeq = 0
     emit()
   }
 
   return { apply, subscribe, state, setStatus, setFault, reset }
+}
+
+/** 帧集合里的最大 seq（没有带 seq 的帧时为 0）。 */
+function maxSeqOf(frames) {
+  let max = 0
+  for (const frame of frames ?? []) {
+    if (typeof frame?.seq === 'number' && frame.seq > max) max = frame.seq
+  }
+  return max
 }
 
 /** 取最近一条审批（未收尾的）。 */

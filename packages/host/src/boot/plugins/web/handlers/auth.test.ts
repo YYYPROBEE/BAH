@@ -470,11 +470,30 @@ describe('TA-28 · 缺口 3：password 模式不接受 ?token=', () => {
     expect(probe.status).toBe(401)
   })
 
-  it('TA-28-2 static 模式下 ?token= 仍然有效（回归：改动前行为）', async () => {
+  it('TA-28-2 / BAH-005：static 模式下 ?token= 同样 401（长期凭证不得进 URL）', async () => {
     const { call } = makeHarness({ mode: 'static' })
     const probe = await call('GET', `/api/events?token=${WEB_TOKEN}`)
-    // SSE 长连接会挂住，这里只断言"不是 401"（读取首帧不是本用例的目的）
-    expect(probe.status).not.toBe(401)
+    // BAH-005：static 不再给 `?token=` 开口子——浏览器走一次性 `?ticket=`，
+    // 能设请求头的客户端走 `Authorization`；两种都不需要把长期凭证放进 URL。
+    expect(probe.status).toBe(401)
+  })
+
+  it('BAH-005 password 模式：已登录换票 → 409（走 cookie 的 SSE 不需要票据）', async () => {
+    const { call } = makeHarness()
+    const login = await call(
+      'POST',
+      '/api/auth/login',
+      { ...ORIGIN, 'content-type': 'application/json' },
+      { userId: 'u-1', password: 'demo1234' },
+    )
+    const sid = cookieOf(login, 'bah_sid')
+    expect(sid).toBeTruthy()
+    const probe = await call('POST', '/api/events/ticket', {
+      ...ORIGIN,
+      cookie: `bah_sid=${String(sid)}`,
+    })
+    expect(probe.status).toBe(409)
+    expect(JSON.parse(probe.body).error.code).toBe('web-sse-ticket-unavailable')
   })
 })
 

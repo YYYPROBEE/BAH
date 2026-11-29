@@ -296,10 +296,32 @@ describe('PlanEngine · 边界', () => {
     release?.()
     await expect(first).resolves.toMatchObject({ status: 'succeeded' })
 
-    // 结束后可以再跑（in-flight 已释放）
-    await expect(engine.run(plan, { initiator: 's-1' })).resolves.toMatchObject({
-      status: 'succeeded',
+    // BAH-2026-11-29-011：结束后**不允许**再 run（同一 planId 已成功 = 二次扣款语义）；
+    // 新的业务意图必须换 planId，失败节点走 resume(from:)。
+    await expect(engine.run(plan, { initiator: 's-1' })).rejects.toMatchObject({
+      code: 'plan-already-completed',
     })
+  })
+
+  it('BAH-011：失败的计划可以再 run；已成功的计划必须换 planId', async () => {
+    const plan: Plan = { planId: 'p-retry', nodes: [node('a')] }
+    let fail = true
+    const { engine } = harness({
+      invoker: async () => (fail ? { isError: true, summary: 'boom' } : { isError: false, summary: 'ok' }),
+    })
+
+    await expect(engine.run(plan, { initiator: 's-1' })).resolves.toMatchObject({ status: 'failed' })
+    fail = false
+    await expect(engine.run(plan, { initiator: 's-1' })).resolves.toMatchObject({ status: 'succeeded' })
+
+    // 成功后同一 planId 再 run：拒绝
+    await expect(engine.run(plan, { initiator: 's-1' })).rejects.toMatchObject({
+      code: 'plan-already-completed',
+    })
+    // 换一个 planId（新的业务意图）：照常执行
+    await expect(
+      engine.run({ planId: 'p-retry-2', nodes: [node('a')] }, { initiator: 's-1' }),
+    ).resolves.toMatchObject({ status: 'succeeded' })
   })
 
   it('dispose 后在跑的 run 被 abort，新的 run 直接抛 plan-disposed', async () => {

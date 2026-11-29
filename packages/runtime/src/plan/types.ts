@@ -216,6 +216,17 @@ export interface PlanResumeRunOptions {
 }
 
 /**
+ * `run()` 的运行期错误码（BAH-2026-11-29-011）。
+ *
+ * `plan-already-completed` = 同一 `planId` 已成功跑完，再次 `run()` 等于让同一张计划
+ * 执行第二遍（`invoker=2`）。重跑必须换新 `planId`（新的业务意图），旧计划的"再执行一次"
+ * 不存在合法语义——失败节点走 `resume(from:)`，已成功的节点永不重跑。
+ */
+export const PLAN_RUN_ERRORS = {
+  alreadyCompleted: 'plan-already-completed',
+} as const
+
+/**
  * `resume()` 的运行期错误码。
  *
  * **刻意不并进 `PlanIssueCode`**：那是 `validate()` 返回的"计划本身不合法"（全量收集、不短路），

@@ -17,8 +17,9 @@
  * 1. **先比 operator 再比 web**：两把 token 在 boot 期已被 `readOperatorConfig` 拒绝相同，
  *    这里的顺序只影响计时，不影响结论；但固定顺序让侧信道可分析。
  * 2. **定长比较，且长度不等也走一次比较**（`secretEqual`）——不把长度当快速失败。
- * 3. **不接受 `?token=` 之外的查询参数**：查询参数由 `identity.ts` 只对 `/api/events`
- *    读取；本模块只收已经提取好的"出示凭证"。
+ * 3. **查询参数只认一次性 SSE 票据**：`/api/events` 的 `?ticket=` 由 `identity.ts`
+ *    核销（BAH-005），长期 Bearer 一律走 `Authorization` 请求头，不再接受 `?token=`；
+ *    本模块只收已经提取好的"出示凭证"。
  */
 
 import { normalizePrincipal, type Principal, type Role, type TenantId } from '@bah/util'

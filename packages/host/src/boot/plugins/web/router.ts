@@ -29,6 +29,7 @@ export type RouteHandler =
   | 'health'
   | 'session'
   | 'events'
+  | 'events-ticket'
   | 'metrics'
   | 'trace'
   | 'turn'
@@ -225,6 +226,19 @@ export const ROUTES: readonly RouteSpec[] = [
     note: '会话与能力位：`{ sessionId, lastSeq, capabilities }`',
   },
   {
+    methods: ['POST'],
+    path: '/api/events/ticket',
+    kind: 'exact',
+    auth: 'web',
+    // BAH-005：只签发一次性凭证、不改业务状态，故不进 CSRF 写闸；
+    // 身份闸（401）与角色闸（403）照常生效。
+    csrf: false,
+    statuses: [200, 401, 409],
+    handler: 'events-ticket',
+    roles: ROLES,
+    note: 'BAH-005：换一次性 SSE 票据（Bearer 走请求头）；`GET /api/events` 只认 `?ticket=`，不再接受 `?token=`',
+  },
+  {
     methods: ['GET'],
     path: '/api/events',
     kind: 'exact',
@@ -234,7 +248,7 @@ export const ROUTES: readonly RouteSpec[] = [
     statuses: [200, 400, 401, 503],
     handler: 'events',
     roles: ROLES,
-    note: 'SSE：先全量快照，再推 frame / delta / 心跳事件（`event: heartbeat`）；static 模式凭证可用 `?token=`（password 模式只认 cookie）；连接满 → 503',
+    note: 'SSE：先全量快照，再推 frame / delta / 心跳事件（`event: heartbeat`）；static 模式用 `POST /api/events/ticket` 换的一次性 `?ticket=`（BAH-005，不再接受长期 `?token=`；password 模式只认 cookie）；连接满 → 503',
   },
   {
     methods: ['GET'],

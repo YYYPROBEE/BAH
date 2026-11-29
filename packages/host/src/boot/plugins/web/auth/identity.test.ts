@@ -201,3 +201,33 @@ describe('identify · 绝不抛', () => {
     expect(auth.identify(request({ cookie: 'bah_sid=sid-1' }), NOW).kind).toBe('anonymous')
   })
 })
+
+describe('identify · BAH-005 一次性 SSE 票据', () => {
+  it('static 已认证主体可换票并按票识别；password / 匿名一律不发票据', () => {
+    const auth = runtime('static')
+    const service = auth.identify(request({ authorization: `Bearer ${SERVICE_TOKEN}` }), NOW)
+    const issued = auth.issueSseTicket(service, NOW)
+    if (issued === undefined) throw new Error('static 已认证主体必须能换票')
+    expect(issued.ticket).toMatch(/^[0-9a-f]{48}$/)
+    expect(issued.expiresAt).toBe(NOW + 30_000)
+
+    // 票据即身份：不带 Authorization、只带 `?ticket=` 也能识别出签发主体
+    const fromTicket = auth.identify(request({}, `/api/events?ticket=${issued.ticket}`), NOW)
+    expect(fromTicket.kind).toBe('service')
+    if (fromTicket.kind !== 'service') throw new Error('unreachable')
+    expect(fromTicket.principal.userId).toBe('svc:web')
+
+    // 能设请求头的客户端（测试 / 服务端到服务端）直达 `/api/events` 仍走 Authorization
+    const viaHeader = auth.identify(request({ authorization: `Bearer ${SERVICE_TOKEN}` }, '/api/events?since=0'), NOW)
+    expect(viaHeader.kind).toBe('service')
+    expect(
+      auth.identify(request({ authorization: 'Bearer not-a-token' }, '/api/events?since=0'), NOW).kind,
+    ).toBe('anonymous')
+
+    // 一次性：同一张票据再用就回到匿名
+    expect(auth.identify(request({}, `/api/events?ticket=${issued.ticket}`), NOW).kind).toBe('anonymous')
+    // 匿名主体与 password 模式都不发票据（password 模式走会话 cookie）
+    expect(auth.issueSseTicket({ kind: 'anonymous' }, NOW)).toBeUndefined()
+    expect(runtime('password').issueSseTicket({ kind: 'anonymous' }, NOW)).toBeUndefined()
+  })
+})

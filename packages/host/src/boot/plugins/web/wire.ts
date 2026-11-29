@@ -48,11 +48,21 @@ export function wireWebPipelines(options: WirePipelinesOptions): void {
   )
 
   // ② 流式分片 → ephemeral delta（不入日志；断线即丢，权威仍是 assistant/message）
+  // BAH-2026-11-29-008 / K-01：每个 delta 带**稳定唯一 ID**（流序号:分片序号）。
+  // delta 不占 seq，没有它客户端无法区分"新分片"与"同一片被补发两次"——
+  // 只能二选一：要么重复正文，要么按 at 去重丢字。
+  let streamCounter = 0
   ctx.effect(
     ctx.events.on('llm/stream', (streamer, next) => {
       const tapped: typeof streamer = async function* (call, signal) {
+        streamCounter += 1
+        const streamId = streamCounter
+        let chunkIndex = 0
         for await (const chunk of streamer(call, signal)) {
-          if (chunk.kind === 'text-delta') hub.publish(deltaFrame(chunk.text, now()))
+          if (chunk.kind === 'text-delta') {
+            chunkIndex += 1
+            hub.publish(deltaFrame(chunk.text, now(), `s${streamId}:${chunkIndex}`))
+          }
           yield chunk
         }
       }

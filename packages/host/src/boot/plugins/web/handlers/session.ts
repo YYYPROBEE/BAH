@@ -44,6 +44,27 @@ export async function handleSession(
   })
 }
 
+/**
+ * BAH-2026-11-29-005 / K-07：签发一次性 SSE 票据（`POST /api/events/ticket`）。
+ *
+ * 长期 Bearer 只在**请求头**里出现；进 URL 的只有这张 30s、核销即毁的票据。
+ * 本端点不改变任何业务状态，只发凭证，因此路由表标 `csrf: false`。
+ */
+export async function handleSseTicket(
+  _req: IncomingMessage,
+  res: ServerResponse,
+  request: WebRequest,
+  deps: WebDeps,
+): Promise<void> {
+  const identity = request.identity ?? { kind: 'anonymous' as const }
+  const issued = deps.auth.issueSseTicket(identity, deps.now())
+  if (issued === undefined) {
+    sendError(res, 409, 'web-sse-ticket-unavailable', '本认证模式不使用 SSE 票据（password 模式走会话 cookie）')
+    return
+  }
+  sendJson(res, 200, issued)
+}
+
 /** SSE：一条连接 = 一份快照 + 增量。 */
 export async function handleEvents(
   req: IncomingMessage,

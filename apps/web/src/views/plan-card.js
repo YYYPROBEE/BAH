@@ -21,6 +21,9 @@ const STATE = {
   // 提示词 4-2：过期是"终止"，不是"失败"（不补扣）；needs-reconfirm 是"还来得及但要重批"
   expired: { label: '已过期', cls: 'ds-tag' },
   'needs-reconfirm': { label: '待重新确认', cls: 'ds-tag ds-tag--warning' },
+  // BAH-2026-11-29-009：未知/新增状态必须有独立视图。
+  // 缺省回退到 armed = 把"我不认识这个状态"显示成"已授权"（资金状态误解）。
+  unknown: { label: '状态未知', cls: 'ds-tag' },
 }
 
 /** 授权档 → 文案。 */
@@ -50,13 +53,13 @@ const COMPENSATION = {
   'reversal-unavailable': '冲正不可用',
 }
 
-/** 补偿记录 → 一行文案（金额有就带，没有就不编）。 */
+/** 补偿记录 → 一行文案（金额只渲染投影给的 `amountText`，没有就不编）。 */
 function compensationText(compensation) {
   const label = COMPENSATION[compensation.kind] ?? String(compensation.kind)
-  const money =
-    typeof compensation.amountCents === 'number'
-      ? ` ¥${(compensation.amountCents / 100).toFixed(2)}`
-      : ''
+  // BAH-2026-11-29-010：前端**不得**自行 `amountCents / 100 + toFixed(2)`——
+  // 那是第二份金额口径（无千分位、大数/负数边界与账本不一致）。
+  // 只认投影签发的 `amountText`；缺失时省略金额、保留冲正状态。
+  const money = typeof compensation.amountText === 'string' ? ` ${compensation.amountText}` : ''
   const txn = typeof compensation.txnId === 'string' ? `（原流水 ${compensation.txnId}）` : ''
   const code = typeof compensation.code === 'string' ? `（${compensation.code}）` : ''
   return `${label}${money}${txn}${code}`
@@ -79,7 +82,7 @@ function formatAt(epochMs) {
  * @returns {HTMLElement}
  */
 export function renderPlanCard(frame) {
-  const state = STATE[frame.state] ?? STATE.armed
+  const state = STATE[frame.state] ?? STATE.unknown
   const tier = TIER[frame.tier] ?? frame.tier
   const conditions = Array.isArray(frame.conditions) ? frame.conditions : []
 

@@ -204,4 +204,49 @@ describe('选择题卡片', () => {
     expect(host.innerHTML).not.toContain('ticketId')
     expect(host.querySelectorAll('[data-role="approve"], [data-role="reject"]').length).toBe(0)
   })
+
+  it('BAH-006：已选后推"同业务键、新对象"快照 ⇒ 不重建、仍只一次 POST', async () => {
+    card.show(choiceFrame())
+    options()[0].dispatchEvent(new Event('click'))
+    await flush()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-role="choice"]').dataset.state).toBe('picked')
+
+    card.show(choiceFrame())
+    expect(host.querySelector('[data-role="choice"]').dataset.state).toBe('picked')
+    expect(host.textContent).toContain('已选择：王建国')
+    expect(options().length).toBe(0)
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('BAH-006：在飞时推同内容快照 ⇒ 按钮不恢复可点，不重复提交', async () => {
+    let release
+    submit.mockImplementation(() => new Promise((resolve) => { release = resolve }))
+    card.show(choiceFrame())
+    options()[0].dispatchEvent(new Event('click'))
+
+    card.show(choiceFrame())
+    release({ ok: true, code: 'ok', message: '' })
+    await flush()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-role="choice"]').dataset.state).toBe('picked')
+  })
+
+  it('BAH-006：同 callId 不同 seq 仍是新卡（业务键不是只有 callId）', () => {
+    card.show(choiceFrame())
+    card.show(choiceFrame({ seq: 4, prompt: '第二个问题' }))
+    expect(host.textContent).toContain('第二个问题')
+    expect(options().length).toBe(3)
+  })
+
+  it('BAH-007：快照缺席清场 ⇒ clear() 后卡片消失、零请求', () => {
+    card.show(choiceFrame())
+    expect(host.querySelector('[data-role="choice"]')).not.toBeNull()
+
+    card.clear()
+    expect(host.querySelector('[data-role="choice"]')).toBeNull()
+    expect(card.frame).toBeNull()
+    expect(card.open).toBe(false)
+    expect(submit).toHaveBeenCalledTimes(0)
+  })
 })

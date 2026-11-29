@@ -23,6 +23,7 @@ import {
   PLAN_ARGS_UNRESOLVED_CODE,
   PLAN_INCIDENT_CODE,
   PLAN_RESUME_ERRORS,
+  PLAN_RUN_ERRORS,
   TERMINAL_STATES,
   nodeStateFromResult,
 } from './types.ts'
@@ -206,6 +207,17 @@ export class PlanEngine {
    */
   async run(plan: Plan, options: PlanRunOptions): Promise<PlanRunSummary> {
     this.guard(plan)
+    // BAH-2026-11-29-011：执行级去重——同一 planId 已 **成功** 跑完时默认拒绝。
+    // `guard()` 只拦"正在运行"；不拦"已完成"就意味着同一业务意图能被 run 第二遍
+    // （失败节点该走 `resume(from:)`，已成功的节点永不重跑）。dry-run 不产生资金动作，放行。
+    const replay = replayPlan(this.history(), plan.planId)
+    if (options.dryRun !== true && replay.completedStatus === 'succeeded' && replay.lastDryRun !== true) {
+      throw new BahError(
+        PLAN_RUN_ERRORS.alreadyCompleted,
+        `plan ${plan.planId} 已执行成功，不能重复 run（重跑 = 二次扣款；新意图请换 planId，失败节点请 resume）`,
+        { planId: plan.planId },
+      )
+    }
     return this.execute(plan, options, { kind: 'run' })
   }
 
@@ -951,6 +963,13 @@ export interface PlanReplay {
   /** 最后那个 `plan/completed` 声明的终态节点数（`total - cancelled`）；aborted 收尾时缺省。 */
   readonly expectedTerminals: number | undefined
   /**
+   * BAH-2026-11-29-011：最后一个运行窗口的 `plan/completed.status`。
+   * `run()` 据此拒绝"同一 planId 已成功跑完"的二次执行（重跑 = 二次扣款）。
+   */
+  readonly completedStatus: 'succeeded' | 'failed' | 'aborted' | undefined
+  /** 最后一个运行窗口是否为 dry-run（dry-run 不产生资金动作，允许重复）。 */
+  readonly lastDryRun: boolean | undefined
+  /**
    * 节点 → 历史 `plan/node-started` 次数（**跨窗口累计**，含首次运行）。
    *
    * 用途只有一个：给 `callId` 的第 3 段（attempt）提供跨窗口的自增基线。
@@ -995,6 +1014,8 @@ export function replayPlan(
   let digest: string | undefined
   let closed = false
   let expectedTerminals: number | undefined
+  let completedStatus: 'succeeded' | 'failed' | 'aborted' | undefined
+  let lastDryRun: boolean | undefined
 
   for (const event of history) {
     // 只认 plan 域：同一会话里混着 tool/call、approval/* 与其它计划的 plan/*
@@ -1008,12 +1029,16 @@ export function replayPlan(
         digest = stringOf(data, 'digest') ?? digest
         closed = false
         expectedTerminals = undefined
+        completedStatus = undefined
+        lastDryRun = data['dryRun'] === true
         break
       case 'plan/resumed':
         // 续跑也是一个新窗口的起点：它之后必须再有收尾事件才算闭合
         digest = stringOf(data, 'digest') ?? digest
         closed = false
         expectedTerminals = undefined
+        completedStatus = undefined
+        // resume 不产生资金动作（只续跑未成功的节点），沿用上一次窗口的 dryRun 语义
         break
       case 'plan/node-started': {
         const nodeId = stringOf(data, 'nodeId')
@@ -1055,6 +1080,11 @@ export function replayPlan(
         const cancelled = numberOf(data, 'cancelled')
         expectedTerminals =
           total !== undefined && cancelled !== undefined ? total - cancelled : undefined
+        const status = stringOf(data, 'status')
+        completedStatus =
+          status === 'succeeded' || status === 'failed' || status === 'aborted'
+            ? status
+            : undefined
         break
       }
       case 'plan/aborted':
@@ -1071,7 +1101,17 @@ export function replayPlan(
     }
   }
 
-  return { sawCreated, digest, states, closed, expectedTerminals, failures, starts }
+  return {
+    sawCreated,
+    digest,
+    states,
+    closed,
+    expectedTerminals,
+    completedStatus,
+    lastDryRun,
+    failures,
+    starts,
+  }
 }
 
 /** 终态节点数（`plan/completed` 的 `total - cancelled` 就是它）。 */

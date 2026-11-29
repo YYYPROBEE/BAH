@@ -1,5 +1,5 @@
 /**
- * eval CLI（W13）：跑 60 个场景，落 `.ci-artifacts/eval/report.json` + `summary.md`。
+ * eval CLI（W13）：跑全部评测场景（数量以 `facts.md` 与运行时统计为准，不写死），落 `.ci-artifacts/eval/report.json` + `summary.md`。
  *
  * 用法：
  * ```bash

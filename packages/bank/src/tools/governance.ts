@@ -798,13 +798,26 @@ async function evaluateCall(args: EvaluateArgs): Promise<DecisionAudit> {
       /**
        * 审批明细：只在**真要签发**的分支构造（allow/deny 不读账本，省一次往返）。
        *
-       * `detailsForCall` 自带"不抛错"契约；这里再兜一层 `catch` 是因为它站在
-       * 安全边界上——明细构造失败必须降级成"没有明细"，不是"审批发不出去"。
+       * BAH-2026-11-29-034：明细构造失败必须 **fail-closed**，不得降级成"没有明细"
+       * 后照样签票——用户在缺少收款人/手续费/风险明细时批准 = 知情同意残缺。
        * 传 `preview`：transfer_create 的试算上面已经算过，不重复读账本。
        */
-      const details = await detailsForCall(deps, userId, spec, call.args, {
-        ...(preview === undefined ? {} : { preview }),
-      }).catch(() => [])
+      let details: Awaited<ReturnType<typeof detailsForCall>>
+      try {
+        details = await detailsForCall(deps, userId, spec, call.args, {
+          ...(preview === undefined ? {} : { preview }),
+        })
+      } catch {
+        return {
+          verdict: {
+            kind: 'deny',
+            code: 'approval-details-unavailable',
+            reason: '审批明细不可用，无法在信息完整的前提下批准',
+          },
+          code: 'approval-details-unavailable',
+          ...auditOf(decision.level, 'declared'),
+        }
+      }
       return {
         verdict: {
           kind: 'ask',

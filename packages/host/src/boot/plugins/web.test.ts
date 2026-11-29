@@ -573,14 +573,24 @@ describe('channel:web Web 凭证（D5 最小集）', () => {
     }
   })
 
-  it('SSE 只能用查询参数带凭证：无 token → 401，带 token → 首帧快照', async () => {
+  it('BAH-005 SSE：无凭证 → 401；`?token=` → 401；一次性 `?ticket=` → 首帧快照', async () => {
     const harness = await boot()
     try {
       expect((await nativeFetch(`${harness.url}api/events?since=0`)).status).toBe(401)
+      // BAH-005：长期 Bearer 不再允许出现在 URL（代理/访问日志/浏览器历史泄漏面）
+      expect(
+        (await nativeFetch(`${harness.url}api/events?since=0&token=${encodeURIComponent(WEB_TOKEN)}`)).status,
+      ).toBe(401)
+
+      const issued = await authedFetch(`${harness.url}api/events/ticket`, { method: 'POST' })
+      expect(issued.status).toBe(200)
+      const { ticket, expiresAt } = (await issued.json()) as { ticket: string; expiresAt: number }
+      expect(typeof ticket).toBe('string')
+      expect(expiresAt).toBeGreaterThan(0)
 
       const controller = new AbortController()
       const stream = await nativeFetch(
-        `${harness.url}api/events?since=0&token=${encodeURIComponent(WEB_TOKEN)}`,
+        `${harness.url}api/events?since=0&ticket=${encodeURIComponent(ticket)}`,
         { signal: controller.signal },
       )
       expect(stream.status).toBe(200)
@@ -2068,11 +2078,20 @@ describe('C5 人工接管（handoff）', () => {
     }
   })
 
-  it('坐席 SSE：`?token=<operatorToken>` 能连上并拿到快照', async () => {
+  it('BAH-005 坐席 SSE：operator 换一次性票据建连；`?token=<operatorToken>` 一律 401', async () => {
     const harness = await boot()
     try {
+      // 长期凭证进 URL：不再接受（凭据泄漏面）
+      expect(
+        (await nativeFetch(`${harness.url}api/events?since=0&token=${OPERATOR_TOKEN}`)).status,
+      ).toBe(401)
+
+      const issued = await operatorFetch(`${harness.url}api/events/ticket`, { method: 'POST' })
+      expect(issued.status).toBe(200)
+      const { ticket } = (await issued.json()) as { ticket: string }
+
       const controller = new AbortController()
-      const stream = await nativeFetch(`${harness.url}api/events?since=0&token=${OPERATOR_TOKEN}`, {
+      const stream = await nativeFetch(`${harness.url}api/events?since=0&ticket=${encodeURIComponent(ticket)}`, {
         signal: controller.signal,
       })
       expect(stream.status).toBe(200)
@@ -2081,6 +2100,11 @@ describe('C5 人工接管（handoff）', () => {
       const first = await reader?.read()
       expect(new TextDecoder().decode(first?.value)).toContain('"kind":"snapshot"')
       controller.abort()
+
+      // 一次性：同一张票据重放 → 401
+      expect(
+        (await nativeFetch(`${harness.url}api/events?since=0&ticket=${encodeURIComponent(ticket)}`)).status,
+      ).toBe(401)
     } finally {
       await shutdown(harness)
     }

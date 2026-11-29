@@ -85,6 +85,9 @@ export function reducePointerEvents(samples, config) {
         break
       case 'up':
         if (origin === null) break
+        // BAH-2026-11-29-014：按**本次 up 的坐标**重算进度，不复用最后一次 move。
+        // 手指回拉到阈值以下再松开，必须判 aborted（否则"已回拉仍解锁批准"）。
+        progress = clamp01((sample.x - origin) / travel)
         releasedAtReached = progress >= threshold
         outcome = releasedAtReached ? 'confirmed' : 'aborted'
         // 半途松手归位：进度归零，界面上滑块滑回去（≤200ms，00 §5.8）
@@ -321,6 +324,21 @@ export function createGestureConfirm(host, opts) {
     settle('aborted')
   }
 
+  /**
+   * BAH-2026-11-29-015：长按中断的统一出口。
+   *
+   * 只监听 `keyup` 不够：Tab 切走（blur）、页面被隐藏、指针捕获丢失都不会触发 keyup，
+   * 计时器照样到点 ⇒ "已经松开或切走了仍然确认"。所有中断路径都收敛到这里。
+   */
+  function abortHold() {
+    if (holdTimer === null) return
+    settle('aborted')
+  }
+
+  function onVisibilityChange() {
+    if (globalThis.document?.hidden === true) abortHold()
+  }
+
   function onConfirmClick() {
     if (confirmButton.disabled) return
     settle('confirmed')
@@ -332,6 +350,9 @@ export function createGestureConfirm(host, opts) {
   thumb.addEventListener('pointercancel', onPointerCancel)
   thumb.addEventListener('keydown', onKeyDown)
   thumb.addEventListener('keyup', onKeyUp)
+  thumb.addEventListener('blur', abortHold)
+  thumb.addEventListener('lostpointercapture', abortHold)
+  globalThis.document?.addEventListener('visibilitychange', onVisibilityChange)
   confirmButton.addEventListener('click', onConfirmClick)
 
   /** 回到初始态（下一张票据复用同一节点）。 */
@@ -365,6 +386,9 @@ export function createGestureConfirm(host, opts) {
       thumb.removeEventListener('pointercancel', onPointerCancel)
       thumb.removeEventListener('keydown', onKeyDown)
       thumb.removeEventListener('keyup', onKeyUp)
+      thumb.removeEventListener('blur', abortHold)
+      thumb.removeEventListener('lostpointercapture', abortHold)
+      globalThis.document?.removeEventListener('visibilitychange', onVisibilityChange)
       confirmButton.removeEventListener('click', onConfirmClick)
       node.remove()
     },

@@ -19,7 +19,7 @@ import { formatWaited } from './format.js'
 import { applyFontScale, createFeedbackStore, createPrefs, feedbackKeyOf, isLargeFont, PREF_KEYS } from './prefs.js'
 import { createSpeaker } from './speech.js'
 import { scrollToBottom } from './scroll.js'
-import { approvalDecision, createStore, pendingApproval, viewKey } from './store.js'
+import { approvalDecision, createStore, pendingApproval, sameFrameContent, viewKey } from './store.js'
 import { connectEvents, createHttpApi, createSessionControlClient } from './transport.js'
 import {
   answerFooterModel,
@@ -70,6 +70,13 @@ function syncContainer(container, rendered, frames, factory) {
       continue
     }
     if (entry.frame !== frame) {
+      // BAH-2026-11-29-006：快照重放产生"新对象、同业务内容"的帧。
+      // 内容等价时保留原节点——选择题的 picked/inFlight 在 DOM 闭包里，
+      // 重建 = 抹掉"已选择/发送中"并恢复可点 = 重复提交。
+      if (sameFrameContent(entry.frame, frame)) {
+        entry.frame = frame
+        continue
+      }
       const node = factory(frame)
       entry.node.replaceWith(node)
       rendered.set(key, { node, frame })
@@ -182,6 +189,9 @@ export function mountApp(options) {
     class: 'conversation',
     id: 'conversation',
     'aria-label': '对话流',
+    // BAH-024：新回答/审批结论到达时让读屏播报（polite，节制而非逐帧打断）
+    'aria-live': 'polite',
+    'aria-relevant': 'additions text',
   })
   const dagBox = el('div', {
     class: 'panel__section',
@@ -528,10 +538,19 @@ export function mountApp(options) {
       answerFooterKey = key
       answerFooter = build()
     } else if (key !== answerFooterKey) {
+      // BAH-046：模型建议返回后整体替换 footer 不能丢焦点——
+      // 记住当前聚焦按钮的 role，替换后在同 role 的新节点上恢复。
+      const focused = document.activeElement
+      const focusedRole =
+        focused !== null && answerFooter.contains(focused) ? focused.dataset.role : undefined
       const next = build()
       answerFooter.replaceWith(next)
       answerFooter = next
       answerFooterKey = key
+      if (focusedRole !== undefined && focusedRole !== '') {
+        const target = next.querySelector(`[data-role="${focusedRole}"]`)
+        target?.focus?.()
+      }
     }
     // 新帧会追加在末尾；每次 sync 把收口块挪到最后，保证它永远是会话流的最后一项。
     if (conversation.lastElementChild !== answerFooter) conversation.append(answerFooter)
@@ -728,7 +747,10 @@ export function mountApp(options) {
   const historyDialog = createDialog(overlay)
 
   /** 历史列表（`?limit` 与后端缺省一致，20 条够一屏翻）。 */
+  // BAH-040：列表/详情共用一个请求代次——旧响应迟到不得覆盖后来打开的页面。
+  let historyRequestGen = 0
   async function openHistory() {
+    const gen = (historyRequestGen += 1)
     historyDialog.show({
       title: '历史对话',
       body: renderHistoryPanel({
@@ -738,6 +760,7 @@ export function mountApp(options) {
       }),
     })
     const result = await api.sessions(20)
+    if (gen !== historyRequestGen) return
     if (!result.ok) {
       historyDialog.show({
         title: '历史对话',
@@ -761,7 +784,9 @@ export function mountApp(options) {
 
   /** 打开一个历史会话（只读）。失败就退回列表并说明理由，不留一个空白弹窗。 */
   async function openHistorySession(sessionId) {
+    const gen = (historyRequestGen += 1)
     const result = await api.sessionTranscript(sessionId)
+    if (gen !== historyRequestGen) return
     if (!result.ok) {
       notify(result.reason ?? '这个会话打不开', 'error')
       await openHistory()
@@ -838,6 +863,8 @@ export function mountApp(options) {
 
   /** 上一份快照的会话号：服务重启后快照换了会话，界面必须说出"会话已重置"。 */
   let lastSessionId = null
+  /** BAH-018：上一轮工具帧的（callId → 状态签名），用于让引用它的消息节点失效重建。 */
+  let lastToolSig = new Map()
 
   /**
    * 会话号同步。
@@ -881,6 +908,23 @@ export function mountApp(options) {
     const toolFramesByCall = new Map(
       state.frames.filter((frame) => frame.kind === 'tool').map((frame) => [frame.callId, frame]),
     )
+    // BAH-2026-11-29-018：工具帧状态变化时，引用它的**消息节点**也要重建——
+    // 否则同屏一处显示"完成"、消息里的「工具调用」详情仍写"待执行"。
+    const toolSig = new Map()
+    for (const [callId, frame] of toolFramesByCall) {
+      toolSig.set(callId, `${String(frame.state)}|${String(frame.reasonKind ?? '')}`)
+    }
+    for (const [callId, sig] of toolSig) {
+      if (lastToolSig.get(callId) === sig) continue
+      for (const [key, entry] of rendered) {
+        const calls = entry.frame?.toolCalls
+        if (entry.frame?.kind !== 'message' || !Array.isArray(calls)) continue
+        if (!calls.some((call) => call.callId === callId)) continue
+        entry.node.remove()
+        rendered.delete(key)
+      }
+    }
+    lastToolSig = toolSig
     syncContainer(conversation, rendered, conversationFrames, (frame) =>
       renderFrame(frame, { ...choiceDeps, toolFrameFor: (callId) => toolFramesByCall.get(callId) }),
     )
@@ -941,6 +985,10 @@ export function mountApp(options) {
     }
     const pending = pendingApproval(state.frames)
     if (pending !== null) approvals.show(pending)
+    // BAH-2026-11-29-007：快照缺席 = 显式清场。
+    // 快照里已没有待应答票据时，旧弹窗必须关闭（不提交任何 decision），
+    // 否则新会话里还挂着一张可提交的旧票 = 误解为当前有效授权。
+    else if (approvals.isOpen()) approvals.clear()
 
     // ⑥ 状态
     const status = STATUS[state.status] ?? STATUS.connecting
@@ -993,7 +1041,8 @@ export function mountApp(options) {
     speaker.speak(text)
   }
 
-  store.subscribe(sync)
+  // BAH-039：保存退订句柄——重复挂载时旧同步必须能停掉
+  const unsubscribeStore = store.subscribe(sync)
 
   // 发送
   //
@@ -1279,6 +1328,13 @@ export function mountApp(options) {
     speaker,
     close: () => {
       obs.stop()
+      // BAH-039：退订 store、清所有计时器、dispose 历史弹窗——
+      // 重复挂载后旧同步与计时器继续跑，会在新界面上写旧状态。
+      unsubscribeStore()
+      if (handoffTimer !== undefined) clearInterval(handoffTimer)
+      handoffTimer = undefined
+      if (resumedNoticeTimer !== undefined) clearTimeout(resumedNoticeTimer)
+      resumedNoticeTimer = undefined
       if (watchdogTimer !== null) clearInterval(watchdogTimer)
       watchdogTimer = null
       connection?.close()
@@ -1288,6 +1344,7 @@ export function mountApp(options) {
       }
       helpDialog.dispose()
       confirmDialog.dispose()
+      historyDialog.dispose()
       speaker.dispose()
     },
   }

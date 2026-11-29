@@ -1446,6 +1446,11 @@ textarea {
   font-size: var(--body-xs-font-size);
 }
 
+/* BAH-2026-11-29-001：红级缺强验证渠道的常驻警示（fail-closed） */
+.approval__note--error {
+  color: var(--status-error-default);
+}
+
 .approval__challenge {
   margin-top: var(--spacer-16);
   padding: var(--spacer-12);
@@ -2744,7 +2749,8 @@ textarea {
   width: 24px;
   height: 24px;
   border-radius: var(--radius-full);
-  background: var(--bg-brand);
+  /* BAH-043：品牌色稀缺口径——头像表面用中性 overlay，不用 --bg-brand */
+  background: var(--bg-overlay-l1);
   color: var(--text-onbrand);
 }
 

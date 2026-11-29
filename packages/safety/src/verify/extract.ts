@@ -171,12 +171,26 @@ export interface EvidenceSet {
   readonly values: ReadonlyMap<AssertionKind, ReadonlySet<string>>
   /** 带"动作成功"标记的金额（只有它能证明"已为你转出"）。 */
   readonly actionValues: ReadonlySet<string>
+  /**
+   * BAH-2026-11-29-012：句级证据单元（每个单元 = 一条证据句的抽取结果）。
+   *
+   * 全局值池回答不了"这个 800 元是不是**这个尾号**那笔"——跨账户 / 跨工具 / 旧结果的
+   * 数字都能洗白成当前结论。主体（尾号）+ 金额 + 动作必须在**同一证据句**共同出现。
+   */
+  readonly units: readonly EvidenceUnit[]
+}
+
+/** 一条证据句的抽取结果（归属的最小粒度）。 */
+export interface EvidenceUnit {
+  readonly values: ReadonlyMap<AssertionKind, ReadonlySet<string>>
+  readonly actionValues: ReadonlySet<string>
 }
 
 /** 从证据文本集合里抽值（本 turn 的工具出参 + 权威库命中条目）。 */
 export function collectEvidence(texts: readonly string[]): EvidenceSet {
   const values = new Map<AssertionKind, Set<string>>()
   const actionValues = new Set<string>()
+  const units: EvidenceUnit[] = []
 
   for (const text of texts) {
     for (const assertion of extractAssertions(text)) {
@@ -190,9 +204,26 @@ export function collectEvidence(texts: readonly string[]): EvidenceSet {
         actionValues.add(assertion.value)
       }
     }
+    // BAH-012：按**每条工具出参**建单元。归属粒度不能细到"句"——
+    // 真实工具出参常把"尾号 1234"与"余额 …"放在两行，按句切会误杀；
+    // 也不能粗到全局池——跨工具/跨账户的数字会被洗白成当前结论。
+    const unitValues = new Map<AssertionKind, Set<string>>()
+    const unitActions = new Set<string>()
+    for (const assertion of extractAssertions(text)) {
+      const bucket = unitValues.get(assertion.kind) ?? new Set<string>()
+      bucket.add(assertion.value)
+      unitValues.set(assertion.kind, bucket)
+      if (
+        (assertion.kind === 'amount' || assertion.kind === 'balance') &&
+        EVIDENCE_SUCCESS_MARKER.test(assertion.sentence)
+      ) {
+        unitActions.add(assertion.value)
+      }
+    }
+    if (unitValues.size > 0) units.push({ values: unitValues, actionValues: unitActions })
   }
 
-  return { values, actionValues }
+  return { values, actionValues, units }
 }
 
 /** 句子 span（不含分隔符）。 */

@@ -10,16 +10,16 @@
 <!-- facts:sources:start -->
 gates=53
 tools=30
-plan_lines=2260
+plan_lines=2311
 snapshot_files=14
 snapshot_cases=64
-coverage_covered=60760
+coverage_covered=60768
 coverage_total=61792
-coverage_pct=98.33
+coverage_pct=98.34
 coverage_package_ok=18
 coverage_package_total=18
-tests_main_files=459
-tests_main_cases=5318
+tests_main_files=461
+tests_main_cases=5339
 <!-- facts:sources:end -->
 
 > `gates` 是**含本门禁**的 `scripts/verify-*.ts` 文件数（新增门禁后必须同步 +1）。
@@ -32,13 +32,13 @@ tests_main_cases=5318
 |---|---|---|---|
 | 门禁数 | **53** | `ls scripts/verify-*.ts \| grep -v '\.test\.ts$' \| wc -l` | 以本命令实测为准 |
 | 工具数 | **30** | `grep -c "name: '" packages/bank/src/tools/specs.ts` | 30（与 `result-schemas.ts` 30 个出参键一一对应；官方子能力补齐新增 7 个；2026-11-01 新增 `fund_lock` 与 `password_change`） |
-| plan 非测试行数 | **2,260** | `packages/runtime/src/plan/*.ts` 去掉 `*.test.ts` 后逐文件计行 | 2,260（2026-10-30 合流后重算） |
+| plan 非测试行数 | **2,311** | `packages/runtime/src/plan/*.ts` 去掉 `*.test.ts` 后逐文件计行 | 2,311（2026-11-29 修复合流后重算；BAH-011/037 新增执行去重与时区口径） |
 | 快照文件 / 用例 | **14 / 64** | `snapshots/**/*.test.ts` 计文件数，`it(` 计用例数 | 14 文件 / 64 例（`pnpm test:snapshot` 同值）；`scheduled-funds` 1 文件 4 例：`transfer_schedule` 入口、`fund_lock` 三动作、到期代签**成功**（武装预授权，2026-11-22 重录；修复前被 `challenge-required` 阻断）、篡改负控。它同时是 `fund_lock` 票据金额缺陷的回归 |
-| 覆盖率（行） | **98.33%** | `pnpm test:coverage:all` | 覆盖 60760 行 / 参与统计 61792 行（2026-11-23 CI 跑批实测；数值取自 CI 注解 `coverage 60760/61792`，见 `docs/coverage-baseline.json` 的 note） |
+| 覆盖率（行） | **98.34%** | `pnpm test:coverage:all` | 覆盖 60768 行 / 参与统计 61792 行（2026-11-29 CI 跑批实测；数值取自 CI 注解 `coverage 60768/61792 pct 98.34`，run 45626058613 / job 139246439321，见 `docs/coverage-baseline.json` 的 note） |
 | 覆盖率（包） | **18/18** | 同上 | 18 个包全部 ≥80%，最低 `saga` 90.34% |
-| 主仓测试 | **459 文件 / 5318 例** | `NODE_EXTRA_CA_CERTS= npx vitest run` | 459 文件 / 5318 例，全绿（2026-11-25 全量实测：较 2026-11-03 台账 455/5283 增 4 文件 / 35 例。**拆账**：7 例 + 2 文件为台账日期后的存量漂移（本轮复审登记），22 例 + 1 文件为修复新增（F-01 审批预授权 7、回执单测 6、跨重启集成 2、密钥配置 2；复审回归 5：票据精度 1、窗口边车回放 2、payeeId 与告警覆盖 2），6 例 + 1 文件为 2026-11-25 覆盖补丁（渠道边车正文过滤 4、边车坏数据回放 2）。**Windows 全量跑时 `apps/im-gateway/test/supervisor.test.ts` 有偶发时序失败（单文件重跑绿），与用例数无关**） |
+| 主仓测试 | **461 文件 / 5339 例** | `NODE_EXTRA_CA_CERTS= npx vitest run` | 461 文件 / 5339 例，全绿（2026-11-29 全量实测：较 2026-11-25 台账 459/5318 增 2 文件 / 21 例。**拆账**：合并裁决修复新增 16 例（审批服务 red-tier 3、执行去重 1、记忆物理删除 2、证据句级归属 4、SSE 票据 4、路由/装配 2），本批复审补测 5 例 + 1 文件（`governance.details-fail.test.ts` 明细 fail-closed 1、SSE 票据容量/过期清理 2、票据签发面 1、password 模式换票 409 1）。**Windows 全量跑时 `apps/im-gateway/test/supervisor.test.ts` 有偶发时序失败（单文件重跑绿），与用例数无关**） |
 | eval 包测试 | **22 文件 / 158 例** | `pnpm eval:unit` | 22 passed / 158 passed（**不是** `pnpm -F @bah/eval test`：该命令 cwd 在包内，会丢 `profiles/`） |
-| web 测试 | **49 文件 / 610 例** | `pnpm test:web` | 49 文件 / 610 例，**全绿**（2026-11-03 实测（清理线）；较 47/550 新增 `views/history.test.js` 27 例、`mobile/history-sheet.test.js` 14 例与批内 18 例，覆盖历史列表、只读回放与“不渲染审批按钮”） |
+| web 测试 | **49 文件 / 644 例** | `pnpm test:web` | 49 文件 / 644 例，**全绿**（2026-11-29 实测：较 2026-11-03 的 610 例增 34 例——审批 fail-closed/代次/关键词字段/结果未知、选择题幂等、seq 闸与 delta 幂等、未知状态、补偿 amountText、可访问性与焦点保持） |
 | 快照跑批 | **14 文件 / 64 例** | `pnpm test:snapshot` | **64 passed / 0 failed**（2026-11-22 重录 `scheduled-funds` 后全量回放；该场景的到期腿从"被挑战校验阻断"改为"凭武装预授权成功"，4 例断言同批更新；`plan` / `cross-scene` / `subscription-reminder` / `birthday-reminder` / `scheduled-funds` 的录制夹具用 overlay 显式放行审批，生产 profile 仍 `responder: none`） |
 
 ## 3. 覆盖率口径
@@ -46,8 +46,8 @@ tests_main_cases=5318
 **只有一个口径**：CI（Ubuntu / Node 22.19）上 `pnpm test:coverage:all` 的实测值。
 分母 = `packages/*/src/**/*.ts`，去掉测试文件、纯类型模块与纯 barrel。
 
-2026-11-23 CI 实测：**98.33%（60760/61792）**，包口径 **18/18**（18 个包全部 ≥80%，最低 `saga` 90.34%）。
-相对上一版 60710/61734：F-02/F-03 的边车回放与 payeeId 分支新增测试，覆盖行 +50、参与统计行 +58。
+2026-11-29 CI 实测：**98.34%（60768/61792）**，包口径 **18/18**（18 个包全部 ≥80%，最低 `saga` 90.34%）。
+相对上一版 60760/61792：覆盖行 +8、参与统计行不变（新增测试落在已有执行行）。
 本机 Windows 分母 62254 比 CI 多 462 行（无执行行文件按物理行计入），**不能直接用本机数**。
 相对上一版 97.43%（60053/61636）：补齐拒绝面与 plan 唤醒环用例后覆盖行 +487、参与统计行 -60。
 

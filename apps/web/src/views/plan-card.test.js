@@ -89,7 +89,7 @@ describe('renderPlanCard', () => {
     expect(reconfirm.querySelector('.plan-card__verdict')?.textContent).toContain('明细与批准时不一致')
   })
 
-  it('补偿记录渲染「已冲正」行（含金额与原流水；ADR-0013）', () => {
+  it('补偿记录渲染「已冲正」行（金额取投影 amountText，含原流水；ADR-0013）', () => {
     const node = renderPlanCard(
       card({
         state: 'failed',
@@ -98,11 +98,38 @@ describe('renderPlanCard', () => {
           txnId: 'txn-1',
           reversalTxnId: 'txn-2',
           amountCents: 15_900,
+          amountText: '¥159.00',
         },
       }),
     )
     expect(node.querySelector('.plan-card__compensation')?.textContent).toContain('已冲正 ¥159.00')
     expect(node.textContent).toContain('原流水 txn-1')
+  })
+
+  it('BAH-010：只有 amountCents 的老帧不自行换算（省略金额、保留冲正状态）', () => {
+    const node = renderPlanCard(
+      card({ compensation: { kind: 'reversed', txnId: 'txn-1', amountCents: 15_900 } }),
+    )
+    const text = node.querySelector('.plan-card__compensation')?.textContent
+    expect(text).toContain('已冲正')
+    expect(text).not.toContain('159')
+    expect(text).not.toContain('¥')
+  })
+
+  it('BAH-010：amountText 逐字渲染（千分位/大数不经过前端二次换算）', () => {
+    const node = renderPlanCard(
+      card({ compensation: { kind: 'reversed', amountText: '¥1,234,567,890.12', amountCents: 123_456_789_012 } }),
+    )
+    expect(node.querySelector('.plan-card__compensation')?.textContent).toContain('¥1,234,567,890.12')
+  })
+
+  it('BAH-009：未知/缺失 state 显示"状态未知"，绝不回退成"已授权"', () => {
+    for (const state of ['brand-new-state', undefined, '']) {
+      const node = renderPlanCard(card({ state }))
+      expect(node.textContent).toContain('状态未知')
+      expect(node.textContent).not.toContain('已授权')
+      expect(node.querySelector('.ds-tag--brand')).toBeNull()
+    }
   })
 
   it('冲正失败如实显示（不写成"已冲正"）', () => {

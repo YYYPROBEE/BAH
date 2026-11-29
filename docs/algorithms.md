@@ -16,7 +16,7 @@
 | 工具数 | **30 个** | packages/bank/src/tools/specs.ts 的 `BANK_TOOL_SPECS` |
 | 注册表条目（项） | **32** | `HOST_PLUGINS` 计数 |
 | 门禁（项） | **53** | `scripts/verify-*.ts` 计数 |
-| 覆盖率 | **98.33%（行口径，60760/61792 行，实测 2026-11-23）；18/18（包口径：包级行覆盖 ≥80% 的包数 / 参与统计的包数）** | docs/coverage-baseline.json（含测量命令） |
+| 覆盖率 | **98.34%（行口径，60768/61792 行，实测 2026-11-29）；18/18（包口径：包级行覆盖 ≥80% 的包数 / 参与统计的包数）** | docs/coverage-baseline.json（含测量命令） |
 <!-- END GENERATED:facts -->
 
 ## 1. 为什么是这三条
@@ -64,6 +64,9 @@ tools/pre-execute  waterfall（注册顺序 = 外层顺序）
 把 a–e 放在 f 之前是有意的：**先判断“这次调用危险吗”，再判断“要不要签票”**。
 反过来会出现“票据已经发出去，然后才发现会话被冻结”的窗口。
 
+> **时序口径（BAH-032）**：签票（`bank 权限面`）先于强验证挑战的签发与完成。
+> **保障点不是“签票前已验人”，而是“核销前必须验人”**——见 §2.3 最后一条。
+
 ### 2.3 票据：五绑定 + 一次性核销 + lease
 
 `TicketBinding` 五个字段（packages/bank/src/core/ticket.ts）：
@@ -80,12 +83,16 @@ tools/pre-execute  waterfall（注册顺序 = 外层顺序）
 - **lease**：`planTimeoutMs`（30 s）必须 < `ticketTtlMs`（120 s，见事实表）——
   这条不等式是引擎侧唯一能防“排队排过票据有效期、再拿过期票扣款”的闸，
   `validate` 里 fail-loud 校验；
-- **强验证**在票据签发**之前**完成：红级 ask 上 `ApprovalService.proofOf()` 只认两种证据——
+- **强验证在票据核销前完成**（BAH-032：不是“签票前”）：
+  实际时序是 `mintTicket` → `approval/asked` → `challenge-issued` → `approval/decided`，
+  保障点是**核销 `proofOf()` 之前**必须拿到强验证证据。红级 ask 上 `ApprovalService.proofOf()` 只认两种证据——
   ①本次签发的挑战 `passed()`；②窗口票据（`authorization.kind='window'`）自带的预授权，
   由宿主 `verifyPreauth` 逐条核验（窗口状态 / 唤醒标记 / 节点绑定 / 有效期 / 签名回执；有回执以验签为准），
   且必须由窗口代签者本人应答（通用渠道抢答不算数，防绕过预算记账）。
-  两种都不成立一律 `challenge-required`。所以“拿到 `allowed-once`”仍等价于“这一次要求的 MFA 有据可查”。
+  两种都不成立一律 `challenge-required`（BAH-001：红级缺 challenge 属契约违例，同样 fail-closed）。
+  所以“拿到 `allowed-once`”仍等价于“这一次要求的 MFA 有据可查”。
   预授权放行时 `approval/decided.reason='window-preauth'`，与当场验过人的记录可区分。
+  **签票先行是设计**（票据是审批卡的载体），文档不得写成“未验证的票据不可能存在”。
 
 ### 2.4 可执行例子（本次真实输出）
 
@@ -94,6 +101,11 @@ npx tsx scripts/demo-plan.ts --only=ok
 ```
 
 一个 3 节点计划：`account_balance`（绿）→ `transfer_preview`（绿）→ `transfer_create`（黄）。
+
+> **审批人来源（BAH-033）**：plan profile 是 `responder: none`——无人应答即拒绝，这是生产语义。
+> 演示脚本在 boot 之后装一个**只认本脚本票据**（`callId` 以 `demo-` 开头）的测试审批人，
+> 从而在无人值守下跑通"ask → 批准 → 核销"；**没有恢复全局自动批准**，
+> 其它来源的写操作仍走窗口代签或超时拒绝。
 
 ```text
   plan/node-started    node=preview ordinal=2

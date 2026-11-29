@@ -46,7 +46,15 @@ function readCookie(name) {
   for (const part of String(document.cookie ?? '').split(';')) {
     const index = part.indexOf('=')
     if (index < 0) continue
-    if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim())
+    if (part.slice(0, index).trim() !== name) continue
+    const raw = part.slice(index + 1).trim()
+    // BAH-041：畸形百分号编码（`%E0%A4%A`）会让 decodeURIComponent 同步抛错，
+    // 整个页面在读取阶段就挂掉——解不开就按"没有令牌"处理（服务端 403 兜底）。
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return ''
+    }
   }
   return ''
 }
@@ -209,7 +217,9 @@ export function createSessionControlClient(options = {}) {
  *
  * `base` 与 `createHttpApi` 对齐：桌面壳 / 跨源静态站下 REST 与 SSE 必须指向同一个源。
  *
- * `EventSource` 不能自定义请求头，token 只能走查询参数（仅本接口接受）。
+ * `EventSource` 不能自定义请求头：BAH-005 起改为**一次性 SSE 票据**
+ * （`POST /api/events/ticket` 用 Bearer 请求头换票，`?ticket=` 只带 30s 一次性值），
+ * 长期凭证不再出现在任何请求 URL 里。
  *
  * @param {{
  *   base?: string,
@@ -226,7 +236,6 @@ export function createSessionControlClient(options = {}) {
 export function connectEvents(options) {
   const base = options.base ?? ''
   const token = options.token ?? readWebToken()
-  const query = token === '' ? '' : `&token=${encodeURIComponent(token)}`
   const retryDelayMs = options.retryDelayMs ?? 1000
   const maxRetries = options.maxRetries ?? 10
 
@@ -333,6 +342,38 @@ export function connectEvents(options) {
   }
 
   function open() {
+    if (closed) return
+    // BAH-2026-11-29-005 / K-07：长期 Bearer **绝不进 URL**。
+    // static 模式先用请求头里的 Bearer 换一次性 SSE 票据，再用 `?ticket=` 建连；
+    // password 模式（无 token）走同源会话 cookie，无需票据。
+    if (token === '') {
+      openWithQuery('')
+      return
+    }
+    void issueSseTicket()
+      .then((ticket) => {
+        if (closed) return
+        openWithQuery(`&ticket=${encodeURIComponent(ticket)}`)
+      })
+      .catch(() => {
+        // 换票失败按连接失败处理：走同一套退避重连，不静默卡死
+        scheduleReconnect()
+      })
+  }
+
+  /** 换一张一次性 SSE 票据（30s 有效、核销即毁）。 */
+  async function issueSseTicket() {
+    const response = await fetch(`${base}/api/events/ticket`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    })
+    if (!response.ok) throw new Error(`sse-ticket-failed:${String(response.status)}`)
+    const data = await response.json()
+    if (typeof data?.ticket !== 'string' || data.ticket === '') throw new Error('sse-ticket-empty')
+    return data.ticket
+  }
+
+  function openWithQuery(query) {
     if (closed) return
     const next = new EventSource(`${base}/api/events?since=${String(maxSeq)}${query}`)
     source = next

@@ -54,7 +54,7 @@ Electron 运行时的未修改二进制，因此随包附带其原始许可文�
 | `blocked` 传递终态 | `apache/airflow`（`upstream_failed`） | Apache-2.0 | 改名为 `blocked`，并区分 `optional → skipped`（`skipped` 算依赖满足） |
 | "已完成不重跑" | `dbos-inc/dbos-transact-ts`（`operation_outputs`） | MIT | 按 `nodeId` 的状态判定，不按 `function_id` 序号 |
 | 单写者 | `dbos-inc/dbos-transact-ts` / `restatedev/restate` | MIT / BSL-1.1 | `inflight: Set<planId>`，**进程内**，不是跨进程 lease |
-| 死信上限 | `dbos-inc/dbos-transact-ts`（`MAX_RECOVERY_ATTEMPTS_EXCEEDED`） | MIT | v1 不重试，`maxAttempts` 恒为 1 |
+| 死信上限 | `dbos-inc/dbos-transact-ts`（`MAX_RECOVERY_ATTEMPTS_EXCEEDED`） | MIT | **当前 profile 均显式配置 `maxAttempts=1`**；解析器默认为 3，生产强制点不得放宽 |
 | 确定性约束 | `temporalio/temporal`（workflow 沙箱） | MIT | **静态门禁**（`verify-plan-determinism` 禁 `Date.now/Math.random/randomUUID`），非运行时沙箱 |
 | "step 不保证 exactly-once" 的诚实表述 | `inngest/inngest` | SSPL-1.0 | **只借表述**（写进 `docs/plan.md` 的已知限制），未读其实现 |
 | 每次激活一个 token | `camunda/camunda`（`jobLeaseToken`） | Zeebe Community License 1.0 | **v1 未实现**；票据 lease 属治理平面（`interaction:approval` + `@bah/bank`），本插件只是受益方 |

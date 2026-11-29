@@ -136,10 +136,83 @@ function statusOf(
   const isActionClaim =
     isMoney && MONEY_ACTION_CLAIM.test(assertion.sentence) && !NOT_COMPLETED.test(assertion.sentence)
 
+  // BAH-2026-11-29-012：回复句里的主体（账户尾号）。
+  // 金额/尾号必须与主体在**同一条证据句**共同出现，跨账户的数字不能洗白当前结论。
+  const tails = tailsOf(assertion)
+
+  // 三种情形：
+  // - 证据里**完全没带尾号**（工具出参只回金额）→ 按值池核验，不因"主体无法核验"误杀；
+  // - 证据带了尾号但**不是**回复句的主体 → 主体不匹配，按未核实/拒绝处理（洗白阻断）；
+  // - 证据带了该主体 → 金额必须与它在同一证据单元共同出现。
+  const evidenceHasTail = (evidence.values.get('account-tail')?.size ?? 0) > 0
+  const tailsKnown =
+    tails.size > 0 &&
+    [...tails].every((tail) => evidence.values.get('account-tail')?.has(tail) === true)
+
   if (isActionClaim) {
-    return evidence.actionValues.has(assertion.value) ? 'verified' : 'rejected'
+    const ok = evidence.units.some(
+      (unit) =>
+        unit.actionValues.has(assertion.value) &&
+        (!evidenceHasTail || tailsCovered(unit, tails)),
+    )
+    return ok ? 'verified' : 'rejected'
+  }
+  // 主体断言本身只核"尾号是否来自本 turn 证据"，不涉及金额归属——
+  // 把它拉进"同单元"会误杀"尾号与余额分行的工具出参"。
+  if (assertion.kind === 'account-tail') {
+    return hasValue('account-tail', assertion.value, evidence.values) ? 'verified' : 'needs-evidence'
+  }
+  if (evidenceHasTail && tails.size > 0 && isMoney) {
+    if (!tailsKnown) return 'needs-evidence'
+    // 归属粒度是**句**：回复句里的金额允许多个（表格行/「冻结 ¥0.00」），
+    // 只要存在一个含该主体的证据句、且该句命中了本句的任一金额即可；
+    // 断言里的具体数字仍由全局池核验（数字本身必须来自本 turn 的权威出参）。
+    const sentenceMoney = moneyOf(assertion.sentence)
+    const ok = evidence.units.some((unit) => {
+      if (!tailsCovered(unit, tails)) return false
+      if (sentenceMoney.size === 0) return hasValue(assertion.kind, assertion.value, unit.values)
+      for (const value of sentenceMoney) {
+        if (hasValue('amount', value, unit.values)) return true
+      }
+      return false
+    })
+    return ok && hasValue(assertion.kind, assertion.value, evidence.values)
+      ? 'verified'
+      : 'needs-evidence'
   }
   return hasValue(assertion.kind, assertion.value, evidence.values) ? 'verified' : 'needs-evidence'
+}
+
+/** 回复句中出现的账户尾号（主体的可核验形态）。 */
+function tailsOf(assertion: Assertion): ReadonlySet<string> {
+  const tails = new Set<string>()
+  for (const item of extractAssertions(assertion.sentence)) {
+    if (item.kind === 'account-tail') tails.add(item.value)
+  }
+  return tails
+}
+
+/** 回复句内出现的金额值集合（句级归属的"同一笔钱"候选）。 */
+function moneyOf(sentence: string): ReadonlySet<string> {
+  const money = new Set<string>()
+  for (const item of extractAssertions(sentence)) {
+    if (item.kind === 'amount' || item.kind === 'balance') money.add(item.value)
+  }
+  return money
+}
+
+/** 该证据句是否同时出现了回复句里的全部主体。 */
+function tailsCovered(
+  unit: { readonly values: ReadonlyMap<AssertionKind, ReadonlySet<string>> },
+  tails: ReadonlySet<string>,
+): boolean {
+  if (tails.size === 0) return true
+  const bucket = unit.values.get('account-tail')
+  if (bucket === undefined) return false
+  for (const tail of tails) {
+    if (!bucket.has(tail)) return false
+  }
+  return true
 }
 
 function hasValue(

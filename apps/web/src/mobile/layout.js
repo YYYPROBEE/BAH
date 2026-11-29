@@ -80,7 +80,10 @@ export function createLayout(root, deps = {}) {
     const viewport = win?.visualViewport
     if (viewport === undefined || viewport === null) return 0
     const layoutHeight = typeof win.innerHeight === 'number' ? win.innerHeight : 0
-    return Math.max(0, Math.round(layoutHeight - Number(viewport.height)))
+    // BAH-2026-11-29-026：位移必须纳入 `offsetTop`。iOS 在缩放/键盘弹出时
+    // 可视视口会下移，只用 innerHeight - height 会把 dock 抬高过度，挡住批准按钮。
+    const offsetTop = Number(viewport.offsetTop ?? 0)
+    return Math.max(0, Math.round(layoutHeight - Number(viewport.height) - offsetTop))
   }
 
   function applyViewport() {

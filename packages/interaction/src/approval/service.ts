@@ -145,12 +145,20 @@ export class ApprovalService {
     }
 
     if (downstream.decision.decision !== 'unavailable') {
-      if (downstream.decision.decision === 'allowed-once' && issued !== undefined) {
-        // 下游（同步渠道）没有"窗口代签者"这个身份：只可能是 'challenge' 或没有证据
-        const proof = this.proofOf(input, issued, undefined)
-        if (proof === undefined) {
-          this.recordChallengeFailed(input, issued, 'challenge-required')
+      if (downstream.decision.decision === 'allowed-once') {
+        // BAH-2026-11-29-001：强验证门由 tier 决定，不是由 challenge 字段是否存在决定。
+        // 红级没有签发挑战 = 契约违例（渠道/投影缺字段），一律 fail-closed，
+        // 不得因"challenge === undefined"而跳过 proof 校验直接放行。
+        if (input.summary.tier === 'red' && issued === undefined) {
           return this.settleNow(input, { decision: 'rejected', reason: 'challenge-required' }, 'challenge')
+        }
+        if (issued !== undefined) {
+          // 下游（同步渠道）没有"窗口代签者"这个身份：只可能是 'challenge' 或没有证据
+          const proof = this.proofOf(input, issued, undefined)
+          if (proof === undefined) {
+            this.recordChallengeFailed(input, issued, 'challenge-required')
+            return this.settleNow(input, { decision: 'rejected', reason: 'challenge-required' }, 'challenge')
+          }
         }
       }
       return downstream
@@ -258,6 +266,11 @@ export class ApprovalService {
           return { accepted: false, code: 'expired' }
         }
         let reason = reply.reason
+        // BAH-2026-11-29-001：红级无挑战 = 契约违例，批准一律拒绝（fail-closed）。
+        if (reply.decision === 'allowed-once' && input.summary.tier === 'red' && challenge === undefined) {
+          finish({ decision: 'rejected', reason: 'challenge-required' }, by)
+          return { accepted: true }
+        }
         if (reply.decision === 'allowed-once' && challenge !== undefined) {
           const proof = this.proofOf(input, challenge, by)
           if (proof === undefined) {

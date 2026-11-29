@@ -33,6 +33,7 @@ import type { UserDirectory } from './directory.ts'
 import { verifyAgainstDummy, verifyPassword } from './password.ts'
 import type { AuthSession, SessionStore } from './session-store.ts'
 import type { Throttle } from './throttle.ts'
+import { createSseTicketStore, type SseTicket, type SseTicketStore } from './sse-tickets.ts'
 
 /** 落在审计链上的认证事实（**不是**会话事件）。 */
 export interface AuthAuditEntry {
@@ -75,6 +76,11 @@ export interface AuthRuntime {
   csrfExpectation(identity: RequestIdentity): string
   login(input: LoginInput): Promise<LoginResult>
   logout(identity: RequestIdentity, now: number): boolean
+  /**
+   * BAH-2026-11-29-005：为已认证身份签发一次性 SSE 票据（`POST /api/events/ticket`）。
+   * `password` 模式走 cookie 不需要它，返回 `undefined`（前端不会调用）。
+   */
+  issueSseTicket(identity: RequestIdentity, at: number): SseTicket | undefined
 }
 
 /** 运行期装配参数。 */
@@ -95,6 +101,8 @@ export interface AuthRuntimeOptions {
    * `web/auth/static.ts` 一处，本文件不再自己比对 token。
    */
   readonly staticIdentify: (presented: string | undefined) => Principal | undefined
+  /** BAH-005：一次性 SSE 票据存储（缺省本模块自建；测试可注入以观察核销）。 */
+  readonly sseTickets?: SseTicketStore
   /** 会话绝对寿命（cookie `Max-Age` 用）。 */
   readonly absoluteMs: number
   readonly cookieName: string
@@ -158,6 +166,9 @@ export function createAuthRuntime(options: AuthRuntimeOptions): AuthRuntime {
   /** 失败审计用的 userId 摘要（不存明文：目录里已有明文，链条目是额外暴露面）。 */
   const hashUser = (userId: string): string => sha256Hex(userId).slice(0, 12)
 
+  // BAH-2026-11-29-005：SSE 只认一次性票据，长期 Bearer 不进 URL
+  const sseTickets = options.sseTickets ?? createSseTicketStore()
+
   return {
     mode,
     cookie: {
@@ -170,11 +181,26 @@ export function createAuthRuntime(options: AuthRuntimeOptions): AuthRuntime {
       try {
         if (mode === 'none') return { kind: 'service', principal: nonePrincipal }
         if (mode === 'static') {
-          const queryToken =
-            req.method === 'GET' && (req.url ?? '').startsWith('/api/events')
-              ? new URL(req.url ?? '/', 'http://localhost').searchParams.get('token')
-              : null
-          const presented = presentedWebToken(req.headers, queryToken)
+          // BAH-2026-11-29-005 / K-07：SSE 不再接受 `?token=<长期 Bearer>`。
+          // 浏览器（EventSource 无法设请求头）先 `POST /api/events/ticket` 换一次性票据，
+          // 再用 `?ticket=` 建连；能设请求头的客户端（测试 / 服务端到服务端）仍可直接用
+          // `Authorization`——本条的边界是"凭证不进 URL"，不是"禁用请求头"。
+          if (req.method === 'GET' && (req.url ?? '').startsWith('/api/events')) {
+            const header = presentedWebToken(req.headers, null)
+            if (header === undefined) {
+              const ticket = new URL(req.url ?? '/', 'http://localhost').searchParams.get('ticket')
+              if (ticket === null || ticket === '') return { kind: 'anonymous' }
+              const principal = sseTickets.consume(ticket, at)
+              return principal === undefined
+                ? { kind: 'anonymous' }
+                : { kind: 'service', principal }
+            }
+            const principal = options.staticIdentify(header)
+            return principal === undefined
+              ? { kind: 'anonymous' }
+              : { kind: 'service', principal }
+          }
+          const presented = presentedWebToken(req.headers, null)
           const principal = options.staticIdentify(presented)
           return principal === undefined
             ? { kind: 'anonymous' }
@@ -277,6 +303,13 @@ export function createAuthRuntime(options: AuthRuntimeOptions): AuthRuntime {
         })
       }
       return ok
+    },
+
+    issueSseTicket(identity, at) {
+      // password 模式的 SSE 走 cookie，不需要也不接受票据
+      if (mode !== 'static') return undefined
+      if (identity.kind === 'anonymous') return undefined
+      return sseTickets.issue(identity.principal, at)
     },
   }
 }

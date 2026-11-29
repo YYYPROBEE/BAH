@@ -11,6 +11,7 @@
  */
 
 import { clear, el, icon } from '../dom.js'
+import { sameFrameContent } from '../store.js'
 
 /**
  * @param {HTMLElement} host feed 里的选择题槽位
@@ -47,6 +48,18 @@ export function createChoiceCard(host, deps) {
    */
   function show(frame) {
     if (currentFrame === frame) return node
+    // BAH-2026-11-29-006：业务键幂等（callId+seq + 内容等价），不是对象身份。
+    // 快照重放产生新对象：若按对象身份重建，picked/inFlight 被抹掉、按钮恢复可点，
+    // 同一资金意图就会被重复提交。已选/在飞时同内容帧必须保留现状。
+    if (
+      currentFrame !== null &&
+      currentFrame.callId === frame.callId &&
+      currentFrame.seq === frame.seq &&
+      sameFrameContent(currentFrame, frame)
+    ) {
+      currentFrame = frame
+      return node
+    }
     currentFrame = frame
     inFlight = false
     picked = false
@@ -145,6 +158,17 @@ export function createChoiceCard(host, deps) {
     /** 仍在等用户点选（已选或未出题都为 false）——shell 据此把选项卡滚进视口。 */
     get open() {
       return currentFrame !== null && !picked
+    },
+    /**
+     * BAH-2026-11-29-007：快照缺席清场。
+     * 快照里已没有这张 `choice` 帧时清掉卡片（零请求），
+     * 否则新会话里还能点上一轮的选项 = 重复提交旧意图。
+     */
+    clear() {
+      currentFrame = null
+      inFlight = false
+      picked = false
+      clear(node)
     },
     dispose() {
       currentFrame = null

@@ -41,7 +41,7 @@ function fingerprint(route: (typeof ROUTES)[number]): string {
 }
 
 describe('W16 路由表（拆分前后同一份期望）', () => {
-  it('30 条路由的三元组逐条不变（19 条 main 基线 + 3 条认证 + 5 条人机接管 + 1 条指标 + 1 条改密 + 2 条历史）', () => {
+  it('31 条路由的三元组逐条不变（19 条 main 基线 + 3 条认证 + 5 条人机接管 + 1 条指标 + 1 条改密 + 2 条历史 + 1 条 SSE 票据）', () => {
     expect(ROUTES.map(fingerprint)).toEqual([
       'GET /api/health exact public no-csrf 200 health',
       // 02 新增：登录是**公开但受 CSRF 管**的路由（登录 CSRF 是真实攻击面）
@@ -53,6 +53,8 @@ describe('W16 路由表（拆分前后同一份期望）', () => {
       'POST /api/admin/halt/unfreeze-request exact admin no-csrf 200,400,401,403,404,405,409,503 admin',
       'POST /api/admin/halt/unfreeze exact admin no-csrf 200,400,401,403,404,405,409,503 admin',
       'GET /api/session exact web no-csrf 200,401 session',
+      // BAH-005：一次性 SSE 票据（长期 Bearer 不再进 `/api/events` 的 URL）
+      'POST /api/events/ticket exact web no-csrf 200,401,409 events-ticket',
       'GET /api/events exact web no-csrf 200,400,401,503 events',
       // D2 新增：单机指标（只读，Bearer 与其它业务路由同闸）
       'GET /api/metrics exact web no-csrf 200,400,401 metrics',

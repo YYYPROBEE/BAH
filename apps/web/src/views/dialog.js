@@ -23,7 +23,7 @@ export function createDialog(host, options = {}) {
 
   function focusables() {
     if (panel === null) return []
-    return [...panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+    return [...panel.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')].filter(
       (node) => node.hidden !== true && node.disabled !== true,
     )
   }

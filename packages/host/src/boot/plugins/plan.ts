@@ -844,7 +844,7 @@ function parseBirthdayDate(  value: unknown,
 /**
  * 定时转账的自然时间解析（只认演示会用到的时间词）。
  *
- * 只做 UTC 日历运算，不读系统时钟：`now` 由宿主注入，回放/测试可完全复现。
+ * 只做**UTC+8 墙钟**日历运算，不读系统时钟：`now` 由宿主注入，回放/测试可完全复现。
  * 认不出就 fail-loud，绝不猜一个"明天"。
  */
 function parseScheduleWhen(value: unknown, now: number): number {
@@ -863,7 +863,11 @@ function parseScheduleWhen(value: unknown, now: number): number {
     return iso
   }
 
-  const base = new Date(now)
+  // BAH-2026-11-29-037：银行口径固定 UTC+8 墙钟（与 `recurrence.ts` 的 TZ_OFFSET_MS 同源）。
+  // 旧实现按 `Date.UTC(getUTC*)` 解析"明天 09:00"——对中国用户实际差 8 小时，
+  // 审批卡回显与执行窗口对不上就是资金时点错误。
+  const TZ_OFFSET_MS = 8 * 60 * 60 * 1000
+  const base = new Date(now + TZ_OFFSET_MS)
   const atTime = (dayOffset: number, hour = 9, minute = 0): number =>
     Date.UTC(
       base.getUTCFullYear(),
@@ -871,7 +875,7 @@ function parseScheduleWhen(value: unknown, now: number): number {
       base.getUTCDate() + dayOffset,
       hour,
       minute,
-    )
+    ) - TZ_OFFSET_MS
 
   const day = /^(今天|明天|后天)\s*(?:(\d{1,2})[:：](\d{2}))?$/.exec(text)
   if (day !== null) {

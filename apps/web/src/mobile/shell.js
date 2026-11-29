@@ -17,7 +17,7 @@
  */
 
 import { clear, el, icon } from '../dom.js'
-import { createStore, viewKey } from '../store.js'
+import { createStore, sameFrameContent, viewKey } from '../store.js'
 import { bootstrapPasswordGate, readAuthMode } from '../auth.js'
 import { applyFontScale, createFeedbackStore, createPrefs, feedbackKeyOf, isLargeFont, PREF_KEYS } from '../prefs.js'
 import { scrollToBottom } from '../scroll.js'
@@ -89,10 +89,8 @@ export const RECONNECT_DEFAULTS = Object.freeze({  baseMs: 1000,
 /**
  * 429 缺省封锁秒数。
  *
- * ⚠ 如实登记：共享层 `transport.js` 的 `request()` 只回 `{ ok, status, code, reason }`，
- * **不透出 `retry-after` 响应头** ⇒ 生产路径上这个缺省值会被用到。要精确遵守服务端的
- * retry-after，得给 `request()` 的返回对象加一个字段（纯增量），但该文件正被并行线改写，
- * 本设计不碰这一项。
+ * BAH-047：`transport.js` 的 `request()` **已透出** `retryAfterSeconds`（429 的 `retry-after`），
+ * 移动壳优先用它；本缺省值只在服务端没给可信秒数时兜底。
  */
 export const RATE_LIMIT_FALLBACK_SECONDS = 60
 
@@ -492,8 +490,11 @@ export function createMobileShell(deps) {
   let composer = null
   let choiceCard = null
   let unstableNotice = null
+  /** BAH-030：上一次渲染的 dag 帧（内容等价则跳过整表重画）。 */
+  let lastDagFrame = null
 
-  /** 本地回显（D6 点选 / chips）：等服务端把 user/message 回流后由 sync 撤掉。 */
+  /** 本地回显（D6 点选 / chips）：等服务端把 user/message 回流后由 sync 撤掉。
+   *  BAH-2026-11-29-017：带**创建时的 seq**——历史里同文本的消息不能撤掉新的一条 pending。 */
   const echoes = new Map()
 
   /**
@@ -735,12 +736,46 @@ export function createMobileShell(deps) {
   /** 全量同步（幂等；每帧都可能触发一次）。 */
   function sync(state) {
     feed.begin()
+    // BAH-2026-11-29-007：快照缺席 = 显式清场（在分发前算好"这次快照里有什么"）。
+    // 工具映射每次从帧集合重建：只增不清会把上一轮的工具结果泄漏进这一轮。
+    toolFramesByCall.clear()
+    const approvalTickets = new Set()
+    const choiceKeys = new Set()
+    let hasPlanProjection = false
+    let hasEffects = false
+    for (const frame of state.frames) {
+      if (frame.kind === 'approval') approvalTickets.add(frame.ticketId)
+      else if (frame.kind === 'choice') choiceKeys.add(`${frame.callId}:${frame.seq}`)
+      else if (frame.kind === 'dag' || frame.kind === 'goal' || frame.kind === 'todo') hasPlanProjection = true
+      else if (frame.kind === 'effects') hasEffects = true
+    }
     // 先收齐工具帧再分发：助手消息里的「工具调用」展开要能读到刚返回的结果。
     for (const frame of state.frames) {
       if (frame.kind === 'tool' && typeof frame.callId === 'string') toolFramesByCall.set(frame.callId, frame)
     }
-    for (const frame of state.frames) dispatchFrame(frame, ctx)
+    for (const frame of state.frames) {
+      // BAH-2026-11-29-030：delta 高频同步时 dag 帧内容没变——跳过整表重画，
+      // 否则流式期间步骤展开钮的焦点会被持续踢走（内容等价 ≠ 业务变化）。
+      if (frame.kind === 'dag') {
+        if (sameFrameContent(lastDagFrame, frame)) continue
+        lastDagFrame = frame
+      }
+      dispatchFrame(frame, ctx)
+    }
     feed.end()
+    // BAH-007 清场：快照里缺席的票据 / 选择题 / 计划投影 / 副作用清单一律撤下。
+    // 清场不提交任何 decision；旧票残留 = 新会话里"还能批准上一轮的转账"。
+    const openTicket = sheet?.ticketId ?? null
+    if (openTicket !== null && !approvalTickets.has(openTicket)) sheet.clearPending()
+    const choiceFrame = choiceCard?.frame ?? null
+    if (choiceFrame !== null && !choiceKeys.has(`${choiceFrame.callId}:${choiceFrame.seq}`)) {
+      choiceCard.clear()
+    }
+    if (!hasPlanProjection) {
+      planSteps.reset()
+      lastDagFrame = null
+    }
+    if (!hasEffects) effectsList.reset()
     auditGroup.update(state.frames.filter((frame) => frame.kind === 'audit'))
     feed.setDraft(state.streamText)
     // 空态看**会话流里已渲染的条目数**，不看帧数（tool 帧有 DAG 时挂在步骤里、不进会话流），
@@ -750,15 +785,18 @@ export function createMobileShell(deps) {
     // 常用业务只在"还没有任何对话"时占屏幕；一开始对话就收起，不抢主视图。
     quickHost.hidden = !empty
 
-    // 回显去重：服务端把用户消息回流成 message 帧之后，本地那条 pending 回显就该消失
-    const echoed = new Set()
+    // 回显去重：服务端把用户消息回流成 message 帧之后，本地那条 pending 回显就该消失。
+    // BAH-017：按 **seq 之后** 的同文本帧匹配——历史里说过同一句话不能把新 pending 撤掉。
+    const echoed = new Map()
     for (const frame of state.frames) {
       if (frame.kind !== 'message' || frame.role !== 'user') continue
-      echoed.add((frame.blocks ?? []).map((block) => block.text ?? '').join(''))
+      const text = (frame.blocks ?? []).map((block) => block.text ?? '').join('')
+      const seq = typeof frame.seq === 'number' ? frame.seq : Number.POSITIVE_INFINITY
+      echoed.set(text, Math.max(echoed.get(text) ?? 0, seq))
     }
-    for (const [text, node] of echoes) {
-      if (!echoed.has(text)) continue
-      node.remove()
+    for (const [text, entry] of echoes) {
+      if ((echoed.get(text) ?? 0) <= entry.atSeq) continue
+      entry.node.remove()
       echoes.delete(text)
     }
 
@@ -830,10 +868,14 @@ export function createMobileShell(deps) {
 
   function onFrame(frame) {
     if (frame.kind === 'delta') {
-      // 唯一允许的 shell 层去重逻辑（TC-MOB-25）：delta 无 seq，只能按 at 单调过滤
-      const at = Number(frame.at ?? 0)
-      if (at <= lastDeltaAt) return
-      lastDeltaAt = at
+      // BAH-2026-11-29-008 / K-01：delta 有稳定 ID 后，幂等判定在 store（按 deltaId），
+      // 这里**不再按 at 单调过滤**——同刻不同文本会被整段丢掉（移动端丢字根因）。
+      // 老帧（无 deltaId）保留 TC-MOB-25 的原过滤，兼容未升级的服务端。
+      if (typeof frame.deltaId !== 'string') {
+        const at = Number(frame.at ?? 0)
+        if (at <= lastDeltaAt) return
+        lastDeltaAt = at
+      }
     }
     const seq = typeof frame.maxSeq === 'number' ? frame.maxSeq : frame.seq
     if (typeof seq === 'number' && Number.isFinite(seq) && seq > lastSeq) lastSeq = seq
@@ -946,7 +988,7 @@ export function createMobileShell(deps) {
    * 服务端最终仍以 `user/message` 帧为准，成功回流时 sync 会把回显撤掉。
    */
   function markEchoFailed(text) {
-    const node = echoes.get(text)
+    const node = echoes.get(text)?.node
     if (node === undefined) return
     node.dataset.failed = 'true'
     node.classList.add('message--failed')
@@ -967,7 +1009,7 @@ export function createMobileShell(deps) {
   }
 
   function restoreEcho(text) {
-    const node = echoes.get(text)
+    const node = echoes.get(text)?.node
     if (node === undefined || node.dataset.failed !== 'true') return
     node.dataset.failed = 'false'
     node.classList.remove('message--failed')
@@ -978,7 +1020,7 @@ export function createMobileShell(deps) {
   }
 
   function retryEcho(text) {
-    const node = echoes.get(text)
+    const node = echoes.get(text)?.node
     if (node === undefined) return
     node.dataset.failed = 'false'
     node.classList.remove('message--failed')
@@ -991,7 +1033,7 @@ export function createMobileShell(deps) {
 
   function echoUserMessage(text) {
     const existing = echoes.get(text)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) return existing.node
     const node = el('article', {
       class: 'message message--user',
       dataset: { role: 'echo', pending: 'true' },
@@ -999,7 +1041,8 @@ export function createMobileShell(deps) {
       el('div', { class: 'message__meta' }, [el('span', { text: '你' }), el('span', { class: 'message__seq', text: '发送中' })]),
       el('div', { class: 'bubble__body' }, [el('p', { class: 'bubble__text', text })]),
     ])
-    echoes.set(text, node)
+    // 记录创建时的续订点：回流帧必须**晚于**它才算"这条已落账"
+    echoes.set(text, { node, atSeq: lastSeq })
     echoHost.append(node)
     prepareUserSendScroll()
     return node

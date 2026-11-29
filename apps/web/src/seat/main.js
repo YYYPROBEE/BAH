@@ -50,6 +50,10 @@ export function mountSeat(options) {
   let queue = null
   let heartbeat = null
   let status = 'connecting'
+  /** BAH-021：会话代次（每次 useToken/stopSession 递增，旧响应据此作废）。 */
+  let sessionGen = 0
+  /** BAH-022：最近一次收到 SSE 心跳的时刻（TCP 黑洞看门狗用）。 */
+  let lastBeatAt = 0
 
   /** 轻提示（与客户页同一套 `.toast`）。 */
   function notify(message, level = 'info') {
@@ -112,11 +116,24 @@ export function mountSeat(options) {
   root.append(shell, gateOverlay, toasts)
 
   /** 把当前服务端状态与帧交给四个视图。 */
+  // BAH-031（部分）：引用未变的视图不重绘——SSE 状态帧不再连带重建队列/对话。
+  // 注意：心跳响应是新对象（waitedMs 要跳动），队列仍会按心跳重绘；
+  // 彻底保留认领按钮焦点需要节点复用，登记为残余项。
+  let lastRender = { summary: undefined, queue: undefined, frames: undefined, handoff: undefined }
   function render() {
     const state = store.state()
     statusView.update({ sessionId: summary?.sessionId, status })
-    queueView.update({ summary, heartbeat, queue })
-    threadView.update({ frames: state.frames, handoff: state.handoff })
+    if (summary !== lastRender.summary || queue !== lastRender.queue || heartbeat !== lastRender.heartbeat) {
+      queueView.update({ summary, heartbeat, queue })
+      lastRender.summary = summary
+      lastRender.queue = queue
+      lastRender.heartbeat = heartbeat
+    }
+    if (state.frames !== lastRender.frames || state.handoff !== lastRender.handoff) {
+      threadView.update({ frames: state.frames, handoff: state.handoff })
+      lastRender.frames = state.frames
+      lastRender.handoff = state.handoff
+    }
     composerView.update({ summary, heartbeat })
   }
 
@@ -125,6 +142,9 @@ export function mountSeat(options) {
   /** 凭证无效 / 轮换：清 token、关连接、回输入框。 */
   function handleAuth(result) {
     if (result.status !== 401) return false
+    // BAH-045：运行期 401 同样要清掉持久化的坐席 token——
+    // 只回登录闸不清 storage，刷新后又拿失效凭证反复撞 401。
+    gate.clearToken()
     stopSession()
     showGate('凭证无效或已轮换')
     return true
@@ -132,6 +152,8 @@ export function mountSeat(options) {
 
   /** 停掉一条已建立的会话（不清摘要本身，切回 gate 时由 showGate 处理）。 */
   function stopSession() {
+    // BAH-021：代次递增 —— 停会话之后到达的旧响应一律作废
+    sessionGen += 1
     if (connection !== null) {
       connection.close()
       connection = null
@@ -190,9 +212,12 @@ export function mountSeat(options) {
 
   /** 用一枚 token 建 API → 探活 → 进工作台。 */
   async function useToken(value) {
+    // BAH-2026-11-29-021：每次登录一个会话代次；旧 token 的迟到响应不得改新会话
+    const gen = (sessionGen += 1)
     token = value
     api = createApi({ token: value })
     const probe = await api.handoff()
+    if (gen !== sessionGen) return
     if (!probe.ok) {
       if (probe.status === 401) {
         gate.clearToken()
@@ -232,8 +257,13 @@ export function mountSeat(options) {
         status = 'offline'
         render()
       },
+      // BAH-022：接心跳，让看门狗能区分"慢"与"黑"
+      onHeartbeat: () => {
+        lastBeatAt = Date.now()
+      },
       onStatus: (next) => {
         status = next
+        if (next === 'online') lastBeatAt = Date.now()
         render()
       },
     })
@@ -241,7 +271,9 @@ export function mountSeat(options) {
 
   async function refreshSummary() {
     if (api === null) return
+    const gen = sessionGen
     const result = await api.handoff()
+    if (gen !== sessionGen) return
     if (handleAuth(result)) return
     if (result.ok) {
       summary = result.data
@@ -251,7 +283,9 @@ export function mountSeat(options) {
 
   async function refreshQueue() {
     if (api === null) return
+    const gen = sessionGen
     const result = await api.queue()
+    if (gen !== sessionGen) return
     if (handleAuth(result)) return
     if (result.ok) {
       queue = result.data
@@ -272,6 +306,19 @@ export function mountSeat(options) {
   function startHeartbeat() {
     if (heartbeatTimer !== undefined) return
     heartbeatTimer = setInterval(() => {
+      // BAH-2026-11-29-022：TCP 黑洞看门狗。SSE 心跳停摆 1.5 个周期即判离线，
+      // 先关旧连接再重开（不留两条并存的连接）。
+      if (lastBeatAt > 0 && Date.now() - lastBeatAt > HEARTBEAT_MS * 1.5) {
+        status = 'offline'
+        if (connection !== null) {
+          connection.close()
+          connection = null
+        }
+        render()
+        connectSession()
+        lastBeatAt = Date.now()
+        return
+      }
       void beat()
     }, HEARTBEAT_MS)
   }

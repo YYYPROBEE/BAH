@@ -103,6 +103,8 @@ export function renderLoginCard(options) {
     name: 'userId',
     autocomplete: 'username',
     placeholder: '客户号（如 u-1）',
+    // BAH-028：placeholder 不是可访问名，读屏得不到字段名
+    'aria-label': '客户号',
     required: 'true',
   })
   const password = el('input', {
@@ -111,6 +113,7 @@ export function renderLoginCard(options) {
     name: 'password',
     autocomplete: 'current-password',
     placeholder: '口令',
+    'aria-label': '口令',
     required: 'true',
   })
   // `role=alert` + `aria-live`：错误提示不能只有视觉，屏读也必须播报（P2-7）。
@@ -130,19 +133,34 @@ export function renderLoginCard(options) {
     event.preventDefault()
     submit.disabled = true
     message.hidden = true
-    const result = await postJson('/api/auth/login', {
-      userId: userId.value.trim(),
-      password: password.value,
-    })
-    submit.disabled = false
+    let result
+    try {
+      result = await postJson('/api/auth/login', {
+        userId: userId.value.trim(),
+        password: password.value,
+      })
+    } finally {
+      // BAH-041：请求抛错也要恢复按钮（否则永久卡在"登录中"）
+      submit.disabled = false
+    }
     if (result.ok) {
       // 登录成功后**重建**整个界面（旧的 api/SSE 是匿名态建的）
       options.onAuthenticated()
       return
     }
-    // 409 = 锁定（按 `retry-after` 给剩余时间），其余一律同一句（不区分"用户不存在"与"口令错"）
+    // 409 = 锁定（按 `retry-after` 给剩余时间）。BAH-029：只有 401 才说"认证失败"，
+    // 网络错 / 403 / 5xx 分别说清原因——把服务故障误诊成口令错会诱导反复输密码。
     message.hidden = false
-    message.textContent = result.status === 409 ? lockedText(result.retryAfterSec) : FAILED_TEXT
+    message.textContent =
+      result.status === 409
+        ? lockedText(result.retryAfterSec)
+        : result.status === 0
+          ? '网络不通，请检查网络后重试'
+          : result.status === 403
+            ? '没有登录权限，请联系管理员'
+            : result.status !== undefined && result.status >= 500
+              ? '服务暂时不可用，请稍后重试'
+              : FAILED_TEXT
     // TA-31 第 2 步：出错**不清空**字段（只选中，方便直接重输）
     password.focus()
     password.select()

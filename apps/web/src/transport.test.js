@@ -89,50 +89,84 @@ describe('transport · W09 CSRF', () => {
 })
 
 describe('transport · SSE 续订（§8）', () => {
-  /** 起一条连接（假 EventSource 已装到全局）。 */
-  function connect(options = {}) {
-    globalThis.EventSource = FakeEventSource
-    return connectEvents({ onFrame: () => undefined, token: 'web-token', retryDelayMs: 1000, ...options })
+  /** 只冲微任务（换票是一个 fetch + json 的异步链）。 */
+  async function flushMicro() {
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
   }
 
-  it('基址与初始 since 都进 URL（与 REST 同源）', () => {
-    connect({ base: 'https://bank.example', since: 7 })
-    expect(FakeEventSource.instances[0].url).toBe('https://bank.example/api/events?since=7&token=web-token')
+  /** BAH-005：换票端点桩——URL 里只允许出现一次性票据。 */
+  function stubSseTicket(ticket = 'sse-ticket-1') {
+    const calls = []
+    globalThis.fetch = vi.fn(async (url, init) => {
+      calls.push({ url, init })
+      return { ok: true, status: 200, json: async () => ({ ticket, expiresAt: 30_000 }) }
+    })
+    return calls
+  }
+
+  /** `/api/auth/me` 探测 + 换票端点的合并桩（重连时还会再换一次票）。 */
+  function authProbeFetch(status) {
+    return vi.fn(async (url) =>
+      String(url).includes('/api/events/ticket')
+        ? { ok: true, status: 200, json: async () => ({ ticket: 'sse-ticket-next', expiresAt: 30_000 }) }
+        : { ok: status === 200, status, json: async () => ({}) },
+    )
+  }
+
+  /** 起一条连接（假 EventSource 已装到全局；换票完成后才返回）。 */
+  async function connect(options = {}) {
+    globalThis.EventSource = FakeEventSource
+    const ticketCalls = stubSseTicket()
+    const transport = connectEvents({ onFrame: () => undefined, token: 'web-token', retryDelayMs: 1000, ...options })
+    await flushMicro()
+    return { transport, ticketCalls }
+  }
+
+  it('BAH-005：先换一次性票据再建连；长期 token 只走请求头、绝不进 URL', async () => {
+    const { ticketCalls } = await connect({ base: 'https://bank.example', since: 7 })
+    expect(ticketCalls[0].url).toBe('https://bank.example/api/events/ticket')
+    expect(ticketCalls[0].init.method).toBe('POST')
+    expect(ticketCalls[0].init.headers.authorization).toBe('Bearer web-token')
+    expect(FakeEventSource.instances[0].url).toBe('https://bank.example/api/events?since=7&ticket=sse-ticket-1')
+    expect(FakeEventSource.instances[0].url).not.toContain('token=')
+    expect(FakeEventSource.instances[0].url).not.toContain('web-token')
   })
 
-  it('断线后按已收帧的最大 seq 续订，而不是回到 since=0', () => {
+  it('断线后按已收帧的最大 seq 续订，而不是回到 since=0', async () => {
     vi.useFakeTimers()
-    const transport = connect()
+    const { transport } = await connect()
     const first = FakeEventSource.instances[0]
     first.emit('frame', { data: JSON.stringify({ kind: 'snapshot', maxSeq: 12, frames: [] }) })
     expect(first.closed).toBe(false)
 
     first.emit('error')
     expect(first.closed).toBe(true)
-    vi.advanceTimersByTime(999)
+    await vi.advanceTimersByTimeAsync(999)
     expect(FakeEventSource.instances).toHaveLength(1)
-    vi.advanceTimersByTime(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushMicro()
     expect(FakeEventSource.instances).toHaveLength(2)
-    expect(FakeEventSource.instances[1].url).toBe('/api/events?since=12&token=web-token')
+    expect(FakeEventSource.instances[1].url).toBe('/api/events?since=12&ticket=sse-ticket-1')
 
     transport.close()
   })
 
-  it('close() 取消待重连，不再新建连接', () => {
+  it('close() 取消待重连，不再新建连接', async () => {
     vi.useFakeTimers()
-    const transport = connect()
+    const { transport } = await connect()
     FakeEventSource.instances[0].emit('error')
     transport.close()
-    vi.advanceTimersByTime(60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(FakeEventSource.instances).toHaveLength(1)
   })
 
-  it('重连有上限（1s × 10 次后停在"已断开"）', () => {
+  it('重连有上限（1s × 10 次后停在"已断开"）', async () => {
     vi.useFakeTimers()
-    const transport = connect()
+    const { transport } = await connect()
     for (let index = 0; index < 12; index += 1) {
       FakeEventSource.instances.at(-1).emit('error')
-      vi.advanceTimersByTime(1000)
+      await vi.advanceTimersByTimeAsync(1000)
+      await flushMicro()
     }
     expect(FakeEventSource.instances).toHaveLength(11)
     transport.close()
@@ -141,11 +175,11 @@ describe('transport · SSE 续订（§8）', () => {
   it('password 模式断线 401 探测：会话失效 → 不再重连并交回登录门', async () => {
     vi.useFakeTimers()
     document.head.innerHTML = '<meta name="bah-auth-mode" content="password" />'
-    globalThis.fetch = vi.fn(async () => ({ ok: false, status: 401, json: async () => ({}) }))
     const received = []
     const listener = () => received.push('unauthorized')
     window.addEventListener('bah:unauthorized', listener)
-    const transport = connect()
+    const { transport } = await connect()
+    globalThis.fetch = authProbeFetch(401)
     try {
       FakeEventSource.instances[0].emit('error')
       await vi.runAllTimersAsync()
@@ -161,7 +195,7 @@ describe('transport · SSE 续订（§8）', () => {
   it('M-01 命名心跳事件派发给宿主（注释行不会被 EventSource 派发）', async () => {
     globalThis.EventSource = FakeEventSource
     let beats = 0
-    const transport = connect({ onHeartbeat: () => { beats += 1 } })
+    const { transport } = await connect({ onHeartbeat: () => { beats += 1 } })
     try {
       FakeEventSource.instances[0].emit('heartbeat', {})
       expect(beats).toBe(1)
@@ -173,8 +207,8 @@ describe('transport · SSE 续订（§8）', () => {
   it('password 模式断线探测仍有效（/api/auth/me 200）→ 照常退避重连', async () => {
     vi.useFakeTimers()
     document.head.innerHTML = '<meta name="bah-auth-mode" content="password" />'
-    globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }))
-    const transport = connect()
+    const { transport } = await connect()
+    globalThis.fetch = authProbeFetch(200)
     try {
       FakeEventSource.instances[0].emit('error')
       await vi.runAllTimersAsync()

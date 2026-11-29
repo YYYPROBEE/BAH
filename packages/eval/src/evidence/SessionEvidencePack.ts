@@ -5,6 +5,10 @@
  * 摘要与离线校验；不启动 Agent、不读运行时。
  *
  * `manifest.json` 给每个文件的 sha256 / 字节数 / 条数；校验只需要 manifest + 文件本身。
+ *
+ * BAH-2026-11-29-035：verify **复算** manifest 的判决位中可复算的部分（事件 seq 单调），
+ * 不再无条件采信"manifest 说重放 OK"。`chainOk` 依赖 audit 哈希链，证据包不含该文件——
+ * 对外只能说"文件完整性 + 事件序自洽"，不能说"独立复核重放通过"（见 `docs/security-design.md`）。
  */
 
 import { createHash } from 'node:crypto'
@@ -141,6 +145,40 @@ export function verifySessionEvidencePack(packDir: string): {
           ? Math.max(0, text.split('\n').filter((line) => line.startsWith('| ')).length - 1)
           : 0
     if (count !== entry.count) findings.push(`条数不匹配：${entry.path}（manifest ${String(entry.count)} / 实际 ${String(count)}）`)
+  }
+
+  // BAH-2026-11-29-035：**复算**，不能只信 manifest 的自述判决位。
+  // 可复算的部分：事件 seq 严格单调递增（append-only 日志的基本不变量）。
+  // `chainOk` 依赖 audit.jsonl 的哈希链，而证据包只含会话事件——无原始链路时
+  // 不得把"manifest 说链 OK"当成"独立复核通过"。
+  if (manifest.replay.ok !== true) {
+    findings.push('evidence-replay-invalid：manifest.replay.ok 为 false')
+  } else if (manifest.replay.seqOk !== true || manifest.replay.chainOk !== true) {
+    // ok=true 却带着 false 子判决位 = 自相矛盾（判决位被改过的典型形态）；
+    // 不能因为 seqOk=false 就跳过复算并当成通过。
+    findings.push('evidence-replay-invalid：manifest.replay 子判决位与 ok 不一致')
+  }
+  const eventsPath = join(packDir, 'events.jsonl')
+  if (existsSync(eventsPath) && manifest.replay.seqOk === true) {
+    const lines = readFileSync(eventsPath, 'utf8')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    let last = 0
+    for (const line of lines) {
+      let seq: unknown
+      try {
+        seq = (JSON.parse(line) as { seq?: unknown }).seq
+      } catch {
+        findings.push('evidence-replay-invalid：events.jsonl 存在非法 JSON 行')
+        break
+      }
+      if (typeof seq !== 'number' || !Number.isInteger(seq) || seq <= last) {
+        findings.push(`evidence-replay-invalid：事件 seq 非严格递增（${String(seq)} <= ${String(last)}）`)
+        break
+      }
+      last = seq
+    }
   }
   return { ok: findings.length === 0, findings }
 }

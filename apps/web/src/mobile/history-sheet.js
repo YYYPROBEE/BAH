@@ -27,12 +27,37 @@ export const HISTORY_CLOSE_LABEL = '关闭历史'
 export function createHistorySheet(host, deps) {
   let node = null
   let restoreFocus = null
+  /** BAH-040：面板请求代次（列表/详情的旧响应不得覆盖后来打开的页面）。 */
+  let requestGen = 0
+
+  /** 当前可聚焦项（BAH-025：模态面板必须有 Tab 陷阱）。 */
+  function focusables() {
+    if (node === null) return []
+    return [
+      ...node.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+    ].filter((item) => item.hidden !== true && item.disabled !== true)
+  }
 
   function onKey(event) {
     if (node === null) return
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    close()
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close()
+      return
+    }
+    // BAH-025：Tab / Shift+Tab 在面板内循环，不落到背景页面
+    if (event.key !== 'Tab') return
+    const list = focusables()
+    if (list.length === 0) return
+    const first = list[0]
+    const last = list[list.length - 1]
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault()
+      first.focus()
+    }
   }
 
   /** 关闭（可重复调用；不依赖"当前在第几层"，一层就够）。 */
@@ -97,9 +122,11 @@ export function createHistorySheet(host, deps) {
       restoreFocus = document.activeElement
       mount('历史对话')
     }
+    const gen = (requestGen += 1)
     paint(renderHistoryPanel({ loading: true, onOpen: (id) => void openSession(id) }))
     const result = await deps.loadList()
-    if (node === null) return
+    // BAH-040：只让最新一次请求绘制（旧响应迟到不得覆盖后续页面）
+    if (node === null || gen !== requestGen) return
     if (!result.ok) {
       paint(
         renderHistoryPanel({
@@ -122,9 +149,10 @@ export function createHistorySheet(host, deps) {
 
   /** 打开一个历史会话（只读）。失败退回列表——不留一个空白面板。 */
   async function openSession(sessionId) {
+    const gen = (requestGen += 1)
     paint(renderHistoryPanel({ loading: true, onOpen: (id) => void openSession(id) }))
     const result = await deps.loadSession(sessionId)
-    if (node === null) return
+    if (node === null || gen !== requestGen) return
     if (!result.ok) {
       paint(
         renderHistoryPanel({

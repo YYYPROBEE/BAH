@@ -679,6 +679,8 @@ describe('03 TA-42 · 授权接进 dispatch（一个调用点）', () => {
       csrfExpectation: () => CSRF_TOKEN,
       login: async () => ({ ok: false, code: 'web-login-failed' }),
       logout: () => false,
+      // BAH-005：password 模式不发 SSE 票据（与真实运行期一致）
+      issueSseTicket: () => undefined,
     }
   }
 
@@ -889,5 +891,7 @@ function createStaticAuthRuntime(
     csrfExpectation: () => serverCsrf,
     login: async () => ({ ok: false, code: 'web-login-failed' }),
     logout: () => false,
+    // 本文件的路由闸用例不覆盖换票路径（票据行为见 web.test.ts / sse-tickets.test.ts）
+    issueSseTicket: () => undefined,
   }
 }

@@ -195,3 +195,41 @@ describe('M1 · 存储与检索', () => {
     }
   })
 })
+
+describe('BAH-2026-11-29-036 · forget / erase 物理删除', () => {
+  it('forgetUnit：删单条且 tenant/user 双限定；持久行 = 0', async () => {
+    const app = makeLayer()
+    await app.ingestTurn(baseIngest('以后转账都用尾号8888的卡'))
+    const rows = app.store.listUnits(TENANT, USER)
+    expect(rows).toHaveLength(1)
+    const unitId = rows[0]?.unitId as string
+
+    // 错的 tenant / user 不得删掉别人的数据
+    expect(app.store.forgetUnit('t-other', USER, unitId)).toBe(0)
+    expect(app.store.forgetUnit(TENANT, 'u-other', unitId)).toBe(0)
+    expect(app.store.listUnits(TENANT, USER)).toHaveLength(1)
+
+    expect(app.forgetUnit(TENANT, USER, unitId)).toBe(1)
+    expect(app.store.listUnits(TENANT, USER)).toHaveLength(0)
+  })
+
+  it('eraseUser：清空该用户的记忆（含程序性记忆），不碰其它用户', async () => {
+    const app = makeLayer()
+    await app.ingestTurn(baseIngest('以后转账都用尾号8888的卡'))
+    await app.ingestTurn({
+      ...baseIngest('以后转账都用尾号6666的卡'),
+      tenant: 't-other',
+      user_id: 'u-other',
+    })
+    expect(app.store.listUnits(TENANT, USER)).toHaveLength(1)
+    expect(app.store.listUnits('t-other', 'u-other')).toHaveLength(1)
+
+    const result = app.eraseUser(TENANT, USER)
+    expect(result.units).toBe(1)
+    expect(result.procedural).toBe(0)
+
+    // 过期/召回过滤之外的真删除：listUnits 里也没有了
+    expect(app.store.listUnits(TENANT, USER)).toHaveLength(0)
+    expect(app.store.listUnits('t-other', 'u-other')).toHaveLength(1)
+  })
+})

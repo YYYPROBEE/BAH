@@ -360,12 +360,13 @@ describe('mountApp · 交互细节', () => {
     transport.push({ kind: 'message', seq: 2, at: 2, role: 'assistant', blocks: [{ type: 'text', text: '好' }] })
     expect(button.disabled).toBe(true)
 
-    transport.push({ kind: 'handoff', seq: 1, at: 1, active: true, operator: '坐席小周' })
+    // BAH-008：归约层已有 seq 单调闸，夹具必须按真实事件流递增（不能 2 → 1 → 3）
+    transport.push({ kind: 'handoff', seq: 3, at: 3, active: true, operator: '坐席小周' })
     expect(button.disabled).toBe(true)
     expect(root.querySelector('#handoff-banner').hidden).toBe(false)
 
     // 交回帧到达后入口恢复可用
-    transport.push({ kind: 'handoff', seq: 3, at: 3, active: false })
+    transport.push({ kind: 'handoff', seq: 4, at: 4, active: false })
     expect(button.disabled).toBe(false)
   })
 

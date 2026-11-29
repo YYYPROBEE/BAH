@@ -55,8 +55,15 @@ function clock(ms) {
 export function createApprovalController(root, handlers) {
   /** 当前弹窗状态。 */
   let current = null
+  /**
+   * BAH-2026-11-29-002：操作代次。每次打开/销毁递增，
+   * 所有 `await` 续体先核代次 + ticket + closed，失效即返回——
+   * 用户已收起确认面 / 换票后，旧异步结果不得再改 UI 或提交结论。
+   */
+  let opGen = 0
 
   function destroy() {
+    opGen += 1
     if (current === null) return
     clearInterval(current.timer)
     current.node.remove()
@@ -72,6 +79,11 @@ export function createApprovalController(root, handlers) {
     // 同一票据重复推送（重连补发）不重开，避免把用户输入冲掉
     if (current !== null && current.ticketId === frame.ticketId) return current.node
     destroy()
+
+    const gen = opGen
+    /** 本次打开的代次是否仍有效（换票 / 关闭 / 结论生效后都为 false）。 */
+    const alive = () =>
+      gen === opGen && current !== null && current.ticketId === frame.ticketId && current.closed !== true
 
     const tier = TIER[frame.tier] ?? TIER.unknown
     // 拒绝理由是否必填由帧决定（红级 / 资金类必填，其余可选），前端不一律强制。
@@ -104,10 +116,21 @@ export function createApprovalController(root, handlers) {
     // 服务端签发的执行明细（`ApprovalFrame.details`）：空数组/缺省都按"没有"处理。
     const details = Array.isArray(frame.details) ? frame.details : []
     const hasDetails = details.length > 0
+    // BAH-2026-11-29-003：关键字段**逐项判缺**，不再"有明细就整组压掉顶层字段"。
+    // 明细可能只覆盖部分字段（或被 `detailsTruncated` 截掉关键行），缺哪项就从顶层补哪项；
+    // 两层都没有时该字段才真的缺席。金额只按 label==='金额' 识别——
+    // `emphasis==='amount'` 也用于"当日已用/手续费"等行，不能当作金额字段的替身。
+    const detailLabels = new Set(details.map((detail) => detail?.label))
+    const hasDetail = (label) => detailLabels.has(label)
+    const hasAmountDetail = hasDetail('金额')
     // 红级挑战是否已通过；提交是否在飞。两者决定"批准"入口与 Esc 是否可用。
     let verified = false
     let submitting = false
     const needsChallenge = frame.challenge !== undefined
+    // BAH-2026-11-29-001：强验证门由 tier 决定，不是由 challenge 字段是否存在决定。
+    // 红级缺 challenge 属于契约违例（渠道/投影异常），必须 fail-closed：
+    // 禁用批准 + 显式报错，绝不允许"缺字段即免 MFA"。
+    const redMissingChallenge = frame.tier === 'red' && frame.challenge === undefined
 
     const approve = el(
       'button',
@@ -115,6 +138,10 @@ export function createApprovalController(root, handlers) {
         class: 'ds-btn ds-btn--brand ds-btn--md',
         type: 'button',
         onclick: async () => {
+          if (redMissingChallenge) {
+            hint.textContent = '红级操作缺少强验证渠道，无法批准（请联系管理员或拒绝）'
+            return
+          }
           if (needsChallenge && !verified) {
             hint.textContent = '红级操作必须先完成强验证'
             return
@@ -167,6 +194,8 @@ export function createApprovalController(root, handlers) {
                 onclick: async () => {
                   hint.textContent = '验证中…'
                   const result = await handlers.onVerify(frame.ticketId)
+                  // BAH-002：await 续体先核代次——换票/关闭后旧验证结果不得改新弹窗
+                  if (!alive()) return
                   // 成功后必须把 `verified` 记下来：否则"批准"被点时会再撞一次
                   // "必须先完成强验证"的拦路话，红级路径永远走不到 allowed-once。
                   verified = result.ok === true
@@ -209,12 +238,12 @@ export function createApprovalController(root, handlers) {
         el('div', { class: 'ds-dialog__body' }, [
           el('dl', { class: 'approval__grid' }, [
             field('操作类型', frame.operation),
-            // 有服务端明细时，金额/收款人/手续费只从明细出——同一笔钱在同一个弹窗里
-            // 出现两个来源，用户只能猜哪个是真的（也顺手修掉"非金额操作显示 ¥ —"）。
-            ...(hasDetails || frame.amountText === undefined ? [] : [amountField(frame)]),
-            ...(hasDetails || frame.payeeName === undefined ? [] : [field('收款人', frame.payeeName)]),
-            ...(hasDetails || frame.payeePhone === undefined ? [] : [field('收款手机', frame.payeePhone)]),
-            ...(hasDetails || frame.feeText === undefined ? [] : [field('手续费', frame.feeText)]),
+            // BAH-003：逐项判缺补齐（含 `detailsTruncated` 截掉关键行的情形）——
+            // 用户绝不能在看不到金额/收款人的情况下批准一笔资金操作。
+            ...(hasAmountDetail || frame.amountText === undefined ? [] : [amountField(frame)]),
+            ...(hasDetail('收款人') || frame.payeeName === undefined ? [] : [field('收款人', frame.payeeName)]),
+            ...(hasDetail('收款手机') || frame.payeePhone === undefined ? [] : [field('收款手机', frame.payeePhone)]),
+            ...(hasDetail('手续费') || frame.feeText === undefined ? [] : [field('手续费', frame.feeText)]),
             el('div', { class: 'field' }, [
               el('dt', { class: 'field__label', text: '风险级别' }),
               el('dd', { class: 'field__value' }, [el('span', { class: tier.cls, text: tier.label })]),
@@ -244,7 +273,20 @@ export function createApprovalController(root, handlers) {
     )
 
     reasonInput.id = 'approval-reason'
-    if (needsChallenge) approve.disabled = true
+    if (needsChallenge || redMissingChallenge) approve.disabled = true
+    // 红级缺 challenge：常驻警示条，说明为何批准入口不可用（fail-closed，不静默）
+    const redMissingNote =
+      redMissingChallenge
+        ? el('p', {
+            class: 'approval__note approval__note--error',
+            role: 'alert',
+            dataset: { role: 'red-missing-challenge' },
+            text: '红级操作缺少强验证渠道，已禁止批准；请拒绝本操作或联系管理员。',
+          })
+        : null
+    if (redMissingNote !== null) {
+      dialog.querySelector('.ds-dialog__body')?.append(redMissingNote)
+    }
 
     const overlay = el('div', { class: 'ds-backdrop approval-backdrop' }, [dialog])
     // §5.3：点击遮罩 = 取消。弹窗内部的点击不能冒泡成"取消"，
@@ -280,13 +322,23 @@ export function createApprovalController(root, handlers) {
         confirmInput === null
           ? await handlers.onDecision(frame.ticketId, decision, reason)
           : await handlers.onDecision(frame.ticketId, decision, reason, confirmInput.value.trim())
+      // BAH-002：await 续体先核代次——弹窗已关闭/换票时，旧响应不得再写 hint 或恢复按钮
+      if (!alive()) return
       // 成功：保持禁用，等 `approval-closed` 帧来收尾（`close()` 会替换按钮区）。
       if (result.ok) return
+      // BAH-2026-11-29-004：网络错误 = **结果未知**，不是"确定失败"。
+      // 请求可能已到达服务端并执行，此时恢复重试 = 诱导重复扣款。
+      // 保持按钮禁用与在飞锁，等 `approval-closed` 权威帧（重连快照）来收尾。
+      if (result.status === 0 || result.code === 'network-error') {
+        hint.textContent = '网络中断，结果未知：请勿重复提交，等待服务端结论（重连后自动同步）。'
+        return
+      }
       submitting = false
       hint.textContent = `提交失败：${result.reason}`
       // 回滚要回到"提交前"的可用性：红级挑战未通过时批准必须是禁用的
       // （服务端仍会二次校验，但界面不能摆一个假入口）。
-      approve.disabled = needsChallenge && !verified
+      // 红级缺 challenge 属契约违例，任何情况下都不得恢复批准入口。
+      approve.disabled = redMissingChallenge || (needsChallenge && !verified)
       reject.disabled = false
     }
 
@@ -429,10 +481,16 @@ function amountField(frame) {
  * 前端再 `formatCents` 一次就等于建立第二份金额口径。
  */
 function detailsBlock(frame) {
+  // BAH-2026-11-29-003：明细金额必须继承顶层 `amountConfirmed`——
+  // 待核实的数字不得因为"从明细渲染"就看起来已确认。
+  const amountUnconfirmed = frame.amountConfirmed !== true
   const rows = frame.details.map((detail) => {
     const emphasis = detail.emphasis
+    const isAmount = emphasis === 'amount'
     const valueClass =
-      emphasis === 'amount' ? 'field__value field__value--mono' : 'field__value'
+      isAmount
+        ? `field__value field__value--mono${amountUnconfirmed ? ' field__value--unconfirmed' : ''}`
+        : 'field__value'
     const value =
       emphasis === 'risk'
         ? el('dd', { class: valueClass }, [
@@ -440,7 +498,20 @@ function detailsBlock(frame) {
           ])
         : emphasis === 'date'
           ? el('dd', { class: valueClass }, [el('time', { text: detail.value })])
-          : el('dd', { class: valueClass, text: detail.value })
+          : isAmount
+            ? el('dd', { class: valueClass }, [
+                el('span', { text: detail.value }),
+                ...(amountUnconfirmed
+                  ? [
+                      el('span', {
+                        class: 'ds-tag ds-tag--warning field__pending',
+                        text: '待确认',
+                        'aria-label': '金额待确认：本回合尚无工具结果',
+                      }),
+                    ]
+                  : []),
+              ])
+            : el('dd', { class: valueClass, text: detail.value })
     return el('div', { class: 'field', dataset: { emphasis: emphasis ?? 'plain' } }, [
       el('dt', { class: 'field__label', text: detail.label }),
       value,

@@ -9,8 +9,9 @@
  *    **`auth.mode: password` 下不得调用 `injectWebToken`**——调用等于把口令写进 HTML
  *    （02 TA-28 的缺口 1）；那条路改用 HttpOnly 会话 cookie。
  *
- * SSE 的 `EventSource` 不能设请求头，所以 `GET /api/events` 额外接受 `?token=`；
- * 其余接口只认 `Authorization: Bearer`。这条差异写进 `docs/web-frontend.md`。
+ * SSE 的 `EventSource` 不能设请求头：BAH-005 起不再接受 `?token=<长期凭证>`，
+ * 改为 `POST /api/events/ticket`（Bearer 走请求头）换一次性 `?ticket=`（30s、核销即毁）。
+ * 能设请求头的客户端仍可直接用 `Authorization: Bearer`。这条差异写进 `docs/web-frontend.md`。
  */
 
 import { randomBytes } from 'node:crypto'

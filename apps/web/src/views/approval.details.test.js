@@ -168,3 +168,49 @@ describe('审批弹窗 · 服务端明细', () => {
     expect(root.textContent).toContain('明细较多')
   })
 })
+
+describe('BAH-2026-11-29-003 · 关键字段逐项兜底 + 明细继承未确认', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  const labelsOf = (root) => [...root.querySelectorAll('.field__label')].map((node) => node.textContent)
+
+  it('部分明细（无金额/收款人行）：顶层关键字段逐项补齐，不重复', () => {
+    const { root } = setup(approval({ details: [{ label: '当日已用', value: '¥0.00', emphasis: 'amount' }] }))
+    const labels = labelsOf(root)
+    expect(labels).toContain('金额')
+    expect(labels).toContain('收款人')
+    expect(labels).toContain('收款手机')
+    expect(labels).toContain('手续费')
+    expect(labels.filter((label) => label === '当日已用')).toHaveLength(1)
+    expect(root.textContent).toContain('¥800.00')
+    expect(root.textContent).toContain('王建国')
+  })
+
+  it('截断明细缺金额行：顶层金额仍渲染（用户不得看不到金额就批准）', () => {
+    const { root } = setup(
+      approval({
+        detailsTruncated: true,
+        details: [{ label: '收款人', value: '王建国（139****2222）' }],
+      }),
+    )
+    const labels = labelsOf(root)
+    expect(labels).toContain('金额')
+    expect(labels.filter((label) => label === '收款人')).toHaveLength(1)
+  })
+
+  it('amountConfirmed:false × 明细金额：继承"待确认"标识与灰样式', () => {
+    const { root } = setup(approval({ amountConfirmed: false }))
+    const amountValue = root.querySelector('[data-emphasis="amount"] .field__value')
+    expect(amountValue.className).toContain('field__value--unconfirmed')
+    expect(amountValue.textContent).toContain('待确认')
+  })
+
+  it('amountConfirmed:true：明细金额不带待确认标识', () => {
+    const { root } = setup(approval({ amountConfirmed: true }))
+    const amountValue = root.querySelector('[data-emphasis="amount"] .field__value')
+    expect(amountValue.className).not.toContain('field__value--unconfirmed')
+    expect(amountValue.textContent).not.toContain('待确认')
+  })
+})

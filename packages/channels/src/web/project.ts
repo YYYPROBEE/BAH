@@ -1386,13 +1386,17 @@ function compensationOf(raw: unknown): PlanCardFrame['compensation'] | undefined
   if (kind !== 'reversed' && kind !== 'reversal-failed' && kind !== 'reversal-unavailable') {
     return undefined
   }
+  const amountCents = record['amountCents']
   return {
     kind,
     ...(typeof record['txnId'] === 'string' ? { txnId: record['txnId'] } : {}),
     ...(typeof record['reversalTxnId'] === 'string'
       ? { reversalTxnId: record['reversalTxnId'] }
       : {}),
-    ...(typeof record['amountCents'] === 'number' ? { amountCents: record['amountCents'] } : {}),
+    ...(typeof amountCents === 'number' ? { amountCents } : {}),
+    // BAH-2026-11-29-010：金额口径只在这里算一次（`formatCents` 与账本同源），
+    // 前端渲染 `amountText`，不再各自换算。
+    ...(typeof amountCents === 'number' ? { amountText: formatCents(amountCents) } : {}),
     ...(typeof record['code'] === 'string' ? { code: record['code'] } : {}),
   }
 }
@@ -1454,8 +1458,9 @@ export function projectSession(
 }
 
 /** 流式增量帧（ephemeral；不占 `seq`，不落账）。 */
-export function deltaFrame(text: string, at: number): DeltaFrame {
-  return { kind: 'delta', at, text }
+export function deltaFrame(text: string, at: number, deltaId?: string): DeltaFrame {
+  // BAH-2026-11-29-008：deltaId 是幂等键（可选，缺省保持旧帧形状）
+  return { kind: 'delta', at, text, ...(deltaId === undefined ? {} : { deltaId }) }
 }
 
 /** 工具入参在本文件里只当只读记录用（事件载荷的形状由管线保证）。 */

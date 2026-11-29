@@ -798,8 +798,12 @@ describe('plan:dag · W11 接缝（incident / node-waiting / 动态 args）', ()
     // 第二次的 finally 若把正在跑的 guard 删掉，这里就会撞 plan-guard-missing
     release()
     await expect(first).resolves.toMatchObject({ status: 'succeeded' })
-    // 槽位完全归还：再跑一次仍能正常拿到新 guard
-    await expect(api.run(plan)).resolves.toMatchObject({ status: 'succeeded' })
+    // BAH-011：成功后同一 planId 再 run = 二次执行语义，默认拒绝；
+    // 槽位归还用"换 planId"验证（新业务意图才是合法重跑）。
+    await expect(api.run(plan)).rejects.toMatchObject({ code: 'plan-already-completed' })
+    await expect(
+      api.run({ planId: 'p-conc-2', nodes: [{ id: 'only', tool: 'probe_slow', args: {}, deps: [] }] }),
+    ).resolves.toMatchObject({ status: 'succeeded' })
   })
 
   it('动态 args 端到端：取的是**结构化原值**，不是 projectContent 渲染出来的文本', async () => {
@@ -938,8 +942,9 @@ describe('04 单：goal / todo 平面在 plan 插件里注册', () => {
       amount: number
       payeeName: string
     }
-    // 测试钟 = 1970-01-01T00:00:01Z；「明天 09:00」= 1970-01-02T09:00:00Z
-    expect(result.dueAt).toBe(118_800_000)
+    // BAH-037：测试钟 = 1970-01-01T00:00:01Z；UTC+8 墙钟为 01-01 08:00。
+    // 「明天 09:00」按**北京时间** = 01-02 09:00 (+08) = 01-02T01:00:00Z = 90_000_000。
+    expect(result.dueAt).toBe(90_000_000)
     expect(result).toMatchObject({ amount: 500, payeeName: '王建国' })
 
     const armed = booted.app.ctx.get(PLAN_ARMED_SERVICE).list()
@@ -948,13 +953,13 @@ describe('04 单：goal / todo 平面在 plan 插件里注册', () => {
       planId: result.planId,
       windowId: result.scheduleId,
       budgetCents: 50_000,
-      dueAt: 118_800_000,
+      dueAt: 90_000_000,
       state: 'armed',
       tier: 'wide',
       verifiedAt: 1_000,
     })
     // 有效期 = dueAt + 24h 宽限（红级预授权只在窗口有效期内算数）
-    expect(armed[0]?.expiresAt).toBe(118_800_000 + 24 * 60 * 60 * 1_000)
+    expect(armed[0]?.expiresAt).toBe(90_000_000 + 24 * 60 * 60 * 1_000)
     expect(armed[0]?.challenge?.challengeId).toBeTruthy()
     expect(armed[0]?.plan.nodes).toEqual([
       {

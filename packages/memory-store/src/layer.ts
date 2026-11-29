@@ -64,6 +64,12 @@ export interface MemoryLayer {
   retrieveMemory(bankQuery: BankQuery, query: RetrieveQuery): Promise<RetrieveResult>
   confirmProcedural(input: ConfirmInput): { confirmed: string[] }
   resetSandbox(): void
+  /**
+   * BAH-2026-11-29-036：个人数据物理删除（用户撤回/删除请求的落点）。
+   * `forgetUnit` 删单条；`eraseUser` 删该 tenant/user 的全部记忆与程序性记忆。
+   */
+  forgetUnit(tenant: string, userId: string, unitId: string): number
+  eraseUser(tenant: string, userId: string): { readonly units: number; readonly procedural: number }
   onProceduralChange(cb: (event: MemoryEvent) => void): () => void
   /** 关闭底层连接（插件 dispose / 测试收尾）。 */
   close(): void
@@ -150,6 +156,14 @@ export function createMemoryLayer(options: MemoryLayerOptions): MemoryLayer {
 
     resetSandbox(): void {
       store.reset()
+    },
+
+    forgetUnit(tenant: string, userId: string, unitId: string): number {
+      return store.forgetUnit(tenant, userId, unitId)
+    },
+
+    eraseUser(tenant: string, userId: string): { readonly units: number; readonly procedural: number } {
+      return store.eraseUser(tenant, userId)
     },
 
     onProceduralChange(cb: (event: MemoryEvent) => void): () => void {

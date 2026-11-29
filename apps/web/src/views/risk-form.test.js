@@ -112,4 +112,33 @@ describe('renderRiskQuestionnaire', () => {
     expect(error.textContent).toContain('network-error')
     expect(card.querySelector('.risk-form__submit').disabled).toBe(false)
   })
+
+  it('BAH-027：radiogroup 走 roving tabindex，方向键移动并选中', () => {
+    const card = renderRiskQuestionnaire(questionnaire(), { submit: vi.fn() })
+    // jsdom 里未挂载节点不能 focus：先入 document
+    document.body.append(card)
+    try {
+      const group = card.querySelector('[role="radiogroup"]')
+    const options = [...group.querySelectorAll('[data-role="risk-option"]')]
+    // 组内只有一个 Tab 停点
+    expect(options.filter((item) => item.getAttribute('tabindex') === '0')).toHaveLength(1)
+    expect(options.filter((item) => item.getAttribute('tabindex') === '-1')).toHaveLength(
+      options.length - 1,
+    )
+
+    options[0].focus()
+    group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    // 焦点前移并选中下一项：该项成为唯一 Tab 停点
+    expect(document.activeElement).toBe(options[1])
+    expect(options[1].getAttribute('aria-checked')).toBe('true')
+    expect(options[1].getAttribute('tabindex')).toBe('0')
+    expect(options[0].getAttribute('tabindex')).toBe('-1')
+
+    // End / Home 可达两端；循环在组内
+    group.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    expect(document.activeElement).toBe(options.at(-1))
+    } finally {
+      card.remove()
+    }
+  })
 })

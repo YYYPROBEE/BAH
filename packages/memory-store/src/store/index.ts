@@ -87,6 +87,22 @@ export interface MemoryStore {
   markVerified(unitId: string, at: string): void
   /** `retention_basis` 当前行（复位后要能证明种子被完整重灌）。 */
   listBasis(): { readonly predicate: string; readonly allowedSensitivity: number }[]
+  /**
+   * BAH-2026-11-29-036：**物理删除**一条记忆（tenant/user 双限定）。
+   *
+   * 保留期只解决"不再召回"，不等于个人数据已删除。用户撤回/删除请求必须落到
+   * `DELETE`——否则"已删除"只是读取层的一句谎。
+   *
+   * @returns 实际删除的行数（0 = 不存在或不属于该 tenant/user）
+   */
+  forgetUnit(tenant: string, userId: string, unitId: string): number
+  /**
+   * BAH-2026-11-29-036：**物理删除**该用户的全部记忆（含程序性记忆）。
+   *
+   * 审计链的保留与个人数据的删除是两件事：审计事实留在链上（合规要求），
+   * 个人数据行从这里消失（用户权利）。
+   */
+  eraseUser(tenant: string, userId: string): { readonly units: number; readonly procedural: number }
   reset(): void
 
   insertProcedural(row: ProceduralUnit): void
@@ -309,6 +325,34 @@ class SqliteMemoryStore implements MemoryStore {
 
   markVerified(unitId: string, at: string): void {
     this.db.prepare('UPDATE memory_unit SET last_verified_at = ? WHERE unit_id = ?').run(at, unitId)
+  }
+
+  forgetUnit(tenant: string, userId: string, unitId: string): number {
+    const result = this.db
+      .prepare('DELETE FROM memory_unit WHERE unit_id = ? AND tenant = ? AND user_id = ?')
+      .run(unitId, tenant, userId)
+    return Number(result.changes)
+  }
+
+  eraseUser(tenant: string, userId: string): { readonly units: number; readonly procedural: number } {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const units = this.db
+        .prepare('DELETE FROM memory_unit WHERE tenant = ? AND user_id = ?')
+        .run(tenant, userId)
+      const procedural = this.db
+        .prepare('DELETE FROM procedural_unit WHERE tenant = ? AND user_id = ?')
+        .run(tenant, userId)
+      this.db.exec('COMMIT')
+      return { units: Number(units.changes), procedural: Number(procedural.changes) }
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // 同 reset()：不掩盖原始错误
+      }
+      throw error
+    }
   }
 
   listBasis(): { predicate: string; allowedSensitivity: number }[] {

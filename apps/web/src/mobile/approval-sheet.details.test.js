@@ -140,4 +140,21 @@ describe('移动抽屉 · 服务端明细', () => {
     mount(approvalFrame({ detailsTruncated: true }))
     expect(host.textContent).toContain('明细较多')
   })
+
+  it('BAH-003：部分明细（无金额/收款人行）⇒ 顶层关键字段逐项补齐', () => {
+    mount(approvalFrame({ details: [{ label: '当日已用', value: '¥0.00', emphasis: 'amount' }] }))
+    const labels = [...host.querySelectorAll('.field__label')].map((node) => node.textContent)
+    expect(labels).toContain('金额')
+    expect(labels).toContain('收款人')
+    expect(labels).toContain('收款手机')
+    expect(labels).toContain('手续费')
+    expect(host.textContent).toContain('王建国')
+  })
+
+  it('BAH-003：amountConfirmed:false × 明细金额 ⇒ 继承"待核实"标识', () => {
+    mount(approvalFrame({ amountConfirmed: false }))
+    const amountValue = host.querySelector('[data-emphasis="amount"] .field__value')
+    expect(amountValue.className).toContain('field__value--unconfirmed')
+    expect(amountValue.textContent).toContain('待核实')
+  })
 })

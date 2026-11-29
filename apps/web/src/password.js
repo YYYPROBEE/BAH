@@ -47,12 +47,18 @@ const CODE_TEXT = {
 
 /** 状态码兜底文案（理由码不在表里时用）。 */
 const STATUS_TEXT = {
+  // BAH-029：网络错与服务故障必须与"凭证/票据错"分开说，否则会诱导用户反复重试
+  0: '网络不通，请检查网络后重试。',
   400: '提交被拒绝：请检查票据号与两个密码框。',
   401: '登录状态已失效，请先回到首页重新登录。',
   403: '没有权限执行改密（缺少会话凭证或 CSRF 令牌）。',
   404: '票据号不存在或不属于当前会话。',
   409: '票据已过期或已被使用，请重新发起改密。',
   423: '交易密码处于锁定状态，请稍后再试。',
+  500: '服务暂时不可用，请稍后重试。',
+  502: '服务暂时不可用，请稍后重试。',
+  503: '服务暂时不可用，请稍后重试。',
+  504: '服务响应超时，请稍后重试。',
   501: '本部署没有装配交易密码能力。',
 }
 
@@ -125,9 +131,11 @@ function render(root, ticketFromQuery) {
     class: 'ds-input',
     type: 'text',
     name: 'ticketId',
+    id: 'pwd-ticket',
     autocomplete: 'off',
     inputmode: 'text',
     placeholder: '交接票据号（形如 pwd:c-12）',
+    'aria-label': '交接票据号',
     required: 'true',
     value: ticketFromQuery,
   })
@@ -135,16 +143,20 @@ function render(root, ticketFromQuery) {
     class: 'ds-input',
     type: 'password',
     name: 'oldPassword',
+    id: 'pwd-old',
     autocomplete: 'current-password',
     placeholder: '当前交易密码',
+    'aria-label': '当前交易密码',
     required: 'true',
   })
   const newPassword = el('input', {
     class: 'ds-input',
     type: 'password',
     name: 'newPassword',
+    id: 'pwd-new',
     autocomplete: 'new-password',
     placeholder: '新交易密码（8–20 位，含字母与数字）',
+    'aria-label': '新交易密码',
     required: 'true',
   })
   const message = el('p', {
@@ -161,11 +173,11 @@ function render(root, ticketFromQuery) {
       class: 'login-card__hint',
       text: '密码只在这一页提交，不会进入对话记录，也不会被助手看到。',
     }),
-    el('label', { class: 'ds-label', text: '交接票据号' }),
+    el('label', { class: 'ds-label', for: 'pwd-ticket', text: '交接票据号' }),
     ticket,
-    el('label', { class: 'ds-label', text: '当前交易密码' }),
+    el('label', { class: 'ds-label', for: 'pwd-old', text: '当前交易密码' }),
     oldPassword,
-    el('label', { class: 'ds-label', text: '新交易密码' }),
+    el('label', { class: 'ds-label', for: 'pwd-new', text: '新交易密码' }),
     newPassword,
     message,
     submit,
@@ -176,8 +188,13 @@ function render(root, ticketFromQuery) {
     event.preventDefault()
     submit.disabled = true
     message.hidden = true
-    const result = await submitChange(ticket.value.trim(), oldPassword.value, newPassword.value)
-    submit.disabled = false
+    let result
+    try {
+      result = await submitChange(ticket.value.trim(), oldPassword.value, newPassword.value)
+    } finally {
+      // BAH-041：请求抛错也要恢复按钮，否则整页永久卡在"提交中"
+      submit.disabled = false
+    }
     message.hidden = false
     if (result.ok) {
       // 成功后**立刻清空**两个密码框：句柄还在页面上，不清就等于留了一份明文

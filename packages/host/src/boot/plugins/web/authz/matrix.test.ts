@@ -30,6 +30,8 @@ export const MATRIX: readonly MatrixRow[] = [
   { method: 'GET', routePath: '/api/auth/me', path: '/api/auth/me', allow: ROLES },
   { method: 'GET', routePath: '/api/session', path: '/api/session', allow: ROLES },
   { method: 'GET', routePath: '/api/events', path: '/api/events', allow: ROLES },
+  // BAH-005：客户与坐席都要换一次性 SSE 票据（身份即票据主体，不放大权限）
+  { method: 'POST', routePath: '/api/events/ticket', path: '/api/events/ticket', allow: ROLES },
   { method: 'GET', routePath: '/api/metrics', path: '/api/metrics', allow: ROLES },
   // 合流 D4：trace 仍是调试面（ROLES），生产应收窄到 auditor/admin（自评列为残余风险）
   { method: 'GET', routePath: '/api/trace', path: '/api/trace', allow: ROLES },

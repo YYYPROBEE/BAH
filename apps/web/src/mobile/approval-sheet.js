@@ -69,10 +69,15 @@ function clockText(ms) {
  * 前端不重算金额（`detail.value` 就是服务端签发的那串字符）。
  */
 function detailsBlock(frame) {
+  // BAH-2026-11-29-003：明细金额继承顶层 `amountConfirmed`（待核实不得渲染成已确认）
+  const amountUnconfirmed = frame.amountConfirmed !== true
   const rows = frame.details.map((detail) => {
     const emphasis = detail.emphasis
+    const isAmount = emphasis === 'amount'
     const valueClass =
-      emphasis === 'amount' ? 'field__value field__value--mono' : 'field__value'
+      isAmount
+        ? `field__value field__value--mono${amountUnconfirmed ? ' field__value--unconfirmed' : ''}`
+        : 'field__value'
     const value =
       emphasis === 'risk'
         ? el('dd', { class: valueClass }, [
@@ -80,7 +85,20 @@ function detailsBlock(frame) {
           ])
         : emphasis === 'date'
           ? el('dd', { class: valueClass }, [el('time', { text: detail.value })])
-          : el('dd', { class: valueClass, text: detail.value })
+          : isAmount
+            ? el('dd', { class: valueClass }, [
+                el('span', { text: detail.value }),
+                ...(amountUnconfirmed
+                  ? [
+                      el('span', {
+                        class: 'ds-tag ds-tag--warning field__pending',
+                        text: '待核实',
+                        'aria-label': '金额待核实：票据尚未核销，批准执行后以工具结果为准',
+                      }),
+                    ]
+                  : []),
+              ])
+            : el('dd', { class: valueClass, text: detail.value })
     return el('div', { class: 'field', dataset: { label: detail.label, emphasis: emphasis ?? 'plain' } }, [
       el('dt', { class: 'field__label', text: detail.label }),
       value,
@@ -159,6 +177,12 @@ export function createApprovalSheet(host, handlers, deps = {}) {
   let state = 'closed'
   /** @type {null | { frame: any, ticketId: string, dialog: HTMLElement }} */
   let current = null
+  /**
+   * BAH-2026-11-29-002：操作代次。open/teardown 递增；
+   * 所有 `await` 续体（verify / decide）先核代次 + ticket + state，失效即返回——
+   * 用户已收起抽屉或换票后，旧异步结果不得再改 UI、不得再提交结论。
+   */
+  let opGen = 0
   let openTimer = null
   let tickTimer = null
   let blockTimer = null
@@ -304,11 +328,24 @@ export function createApprovalSheet(host, handlers, deps = {}) {
 
   /** 建一张票据的抽屉内容。 */
   function build(frame) {
+    const gen = opGen
+    /** 本次打开的代次是否仍有效（半途关闭 / 换票 / 服务端关单后都为 false）。 */
+    const alive = () =>
+      gen === opGen && current !== null && current.ticketId === frame.ticketId && state !== 'closed'
     const reasonRequired = frame.rejectReasonRequired === true
     const needsChallenge = frame.challenge !== undefined
+    // BAH-2026-11-29-001：强验证门由 tier 决定，不是由 challenge 字段是否存在决定。
+    // 红级缺 challenge 属于契约违例，必须 fail-closed：禁批准 + 常驻警示，decide 零调用。
+    const redMissingChallenge = frame.tier === 'red' && frame.challenge === undefined
     // 服务端签发的执行明细：有它就不再单独渲染金额/收款人/手续费（同一笔钱两个来源）
     const details = Array.isArray(frame.details) ? frame.details : []
     const hasDetails = details.length > 0
+    // BAH-2026-11-29-003：关键字段**逐项判缺**，与桌面壳同口径——
+    // 明细只覆盖部分字段（或被 `detailsTruncated` 截掉关键行）时，缺哪项从顶层补哪项。
+    const detailLabels = new Set(details.map((detail) => detail?.label))
+    const hasDetail = (label) => detailLabels.has(label)
+    // 金额只按 label 识别：`emphasis==='amount'` 也用于"当日已用/手续费"等行
+    const hasAmountDetail = hasDetail('金额')
     // 打字确认（删除 / 撤销类操作）：前端只做提示与提前拦截，判定在服务端。
     const confirmText = frame.confirmText
     const confirmInput =
@@ -346,8 +383,11 @@ export function createApprovalSheet(host, handlers, deps = {}) {
       text: `0/${String(MAX_REASON)}`,
     })
 
-    // `maxlength` 属性挡不住脚本赋值与部分输入法粘贴 ⇒ 在 JS 里再夹一次（TC-MOB-04）
-    reasonInput.addEventListener('input', () => {
+    // `maxlength` 属性挡不住脚本赋值与部分输入法粘贴 ⇒ 在 JS 里再夹一次（TC-MOB-04）。
+    // BAH-2026-11-29-016：**组合期不夹长度**——中文选词时长度会短暂超限，截断等于把
+    // 用户正在拼的字拿掉；等 `compositionend` 后的 input 事件再夹。
+    reasonInput.addEventListener('input', (event) => {
+      if (event.isComposing === true) return
       if (reasonInput.value.length > MAX_REASON) {
         reasonInput.value = reasonInput.value.slice(0, MAX_REASON)
       }
@@ -409,10 +449,11 @@ export function createApprovalSheet(host, handlers, deps = {}) {
       el('div', { class: 'ds-drawer__body m-sheet__body' }, [
         el('dl', { class: 'm-sheet-facts' }, [
           textField('操作类型', frame.operation),
-          ...(hasDetails || frame.amountText === undefined ? [] : [amountField(frame)]),
-          ...(hasDetails || frame.payeeName === undefined ? [] : [textField('收款人', frame.payeeName)]),
-          ...(hasDetails || frame.payeePhone === undefined ? [] : [textField('收款手机', frame.payeePhone)]),
-          ...(hasDetails || frame.feeText === undefined ? [] : [textField('手续费', frame.feeText)]),
+          // BAH-003：逐项判缺补齐，用户不得在看不到金额/收款人时批准
+          ...(hasAmountDetail || frame.amountText === undefined ? [] : [amountField(frame)]),
+          ...(hasDetail('收款人') || frame.payeeName === undefined ? [] : [textField('收款人', frame.payeeName)]),
+          ...(hasDetail('收款手机') || frame.payeePhone === undefined ? [] : [textField('收款手机', frame.payeePhone)]),
+          ...(hasDetail('手续费') || frame.feeText === undefined ? [] : [textField('手续费', frame.feeText)]),
           tierField(frame),
           createExpiry(frame, liveNode),
         ]),
@@ -442,8 +483,10 @@ export function createApprovalSheet(host, handlers, deps = {}) {
       // 三重门：动画期不可交互（防误触）／手势未到位／提交在飞。
       // 强验证**不在这里**锁按钮：它是"点批准之后必须先过的一道"，锁死按钮会让
       // 读屏用户看到一个永远按不动的"批准"却不知道为什么（TC-MOB-07 走 onApprove 分支）。
-      const blocked = submitting || state === 'opening' || state === 'verifying' || state === 'submitting'
-      approveButton.disabled = blocked || !gestureConfirmed
+      const blocked =
+        submitting || state === 'opening' || state === 'verifying' || state === 'submitting' || blockTimer !== null
+      // BAH-013：429 倒计时期间手势回调 / 状态同步不得把按钮重新点亮
+      approveButton.disabled = blocked || !gestureConfirmed || redMissingChallenge
       rejectButton.disabled = blocked
       closeButton.disabled = blocked
     }
@@ -459,8 +502,19 @@ export function createApprovalSheet(host, handlers, deps = {}) {
         confirmInput === null
           ? await handlers.decide(frame.ticketId, decision, reason)
           : await handlers.decide(frame.ticketId, decision, reason, confirmInput.value.trim())
+      // BAH-002：await 续体先核代次——抽屉已关/换票时，旧响应不得再写错误或恢复按钮
+      if (!alive()) return
       if (result?.ok === true) {
         // 成功不自己关：等 `approval-closed` 帧来收尾（结论以服务端为准）
+        return
+      }
+      // BAH-2026-11-29-004：网络错误 = **结果未知**，不是"确定失败"。
+      // 请求可能已到达服务端并执行，恢复重试 = 诱导重复扣款。
+      // 必须在 `submitting = false` / 恢复按钮**之前**拦截：保持在飞锁与禁用，
+      // 等 `approval-closed` 权威帧收尾（closeByServer）。
+      if (result?.code === 'network-error') {
+        showError('网络中断，结果未知：请勿重复提交，等待服务端结论（重连后自动同步）。')
+        handlers.onError?.({ code: 'network-error', message: String(result?.message ?? 'network-error') })
         return
       }
       submitting = false
@@ -504,6 +558,11 @@ export function createApprovalSheet(host, handlers, deps = {}) {
 
     async function onApprove() {
       if (approveButton.disabled) return
+      // 红级缺 challenge：双保险（按钮已禁用），任何路径都不得发起 decide
+      if (redMissingChallenge) {
+        showError('红级操作缺少强验证渠道，无法批准；请拒绝或联系管理员。')
+        return
+      }
       clearError()
       // 打字确认先于强验证：确认词不对就不该消耗一次验证次数
       if (confirmInput !== null && confirmInput.value.trim() !== confirmText) {
@@ -516,6 +575,8 @@ export function createApprovalSheet(host, handlers, deps = {}) {
         setState('verifying')
         syncInterlock()
         const result = await handlers.verify(frame.ticketId)
+        // BAH-002：await 续体先核代次——半途关闭/换票后，旧验证结果不得再驱动提交
+        if (!alive()) return
         if (result?.ok !== true) {
           setState('open')
           submitting = false
@@ -566,6 +627,8 @@ export function createApprovalSheet(host, handlers, deps = {}) {
     }
 
     dialog.addEventListener('keydown', (event) => {
+      // BAH-016：输入法组合期的 Escape 是"取消候选词"，不是"关抽屉"。
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
         closeByUser()
@@ -573,6 +636,18 @@ export function createApprovalSheet(host, handlers, deps = {}) {
       }
       trapFocus(event, dialog)
     })
+
+    // 红级缺 challenge：常驻警示条（独立于 errorNode，不会被 clearError 清掉）
+    if (redMissingChallenge) {
+      dialog.querySelector('.m-sheet__body')?.append(
+        el('p', {
+          class: 'm-sheet-error',
+          role: 'alert',
+          dataset: { role: 'red-missing-challenge' },
+          text: '红级操作缺少强验证渠道，已禁止批准；请拒绝本操作或联系管理员。',
+        }),
+      )
+    }
 
     return { dialog, syncInterlock }
   }
@@ -645,6 +720,7 @@ export function createApprovalSheet(host, handlers, deps = {}) {
       return
     }
     teardown()
+    opGen += 1
     restoreFocusTo = doc.activeElement
     // 先登记再 build：build 里的倒计时首帧就可能判定过期并调 closeByUser，
     // 那时 current 若还是 null，"半途关闭"会被当成"没开过"而丢掉提醒条
@@ -681,6 +757,7 @@ export function createApprovalSheet(host, handlers, deps = {}) {
   }
 
   function teardown() {
+    opGen += 1
     clearTimers()
     gesture?.destroy()
     gesture = null
@@ -724,6 +801,9 @@ export function createApprovalSheet(host, handlers, deps = {}) {
   function announceResult(frame, label) {
     const resultNode = el('div', {
       class: `m-sheet-result m-sheet-result--${String(frame.decision)}`,
+      // BAH-024：审批结论到达要让读屏播报（polite，不打断当前朗读）
+      role: 'status',
+      'aria-live': 'polite',
       dataset: { role: 'result', ticketId: frame.ticketId, decision: String(frame.decision) },
     }, [
       icon(frame.decision === 'allowed-once' ? 'check' : 'error', 16),
@@ -759,6 +839,19 @@ export function createApprovalSheet(host, handlers, deps = {}) {
     offer,
     closeByUser,
     closeByServer,
+    /**
+     * BAH-2026-11-29-007：快照缺席清场（**零 decision**）。
+     * 快照里已没有这张待应答票据时，抽屉与"仍有一笔待确认"提醒一起清掉，
+     * 不提交任何结论——票据的生死只认服务端 `approval-closed` 帧。
+     */
+    clearPending() {
+      if (current === null && dismissed.size === 0) return
+      const openTicket = current?.ticketId ?? null
+      teardown()
+      dismissed.clear()
+      renderReminder()
+      if (openTicket !== null) restoreFocus()
+    },
     dispose() {
       teardown()
       dismissed.clear()

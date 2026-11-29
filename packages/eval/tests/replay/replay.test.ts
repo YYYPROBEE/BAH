@@ -180,6 +180,20 @@ describe('W15 · 独立重放', () => {
         const verified = verifySessionEvidencePack(packDir)
         expect(verified.ok).toBe(false)
         expect(verified.findings.some((line) => line.includes('sha256'))).toBe(true)
+
+        // BAH-035：改判决位（ok=true + seqOk=false）也必须被识破——
+        // 不能因 seqOk=false 跳过复算就当通过
+        const bitsDir = join(session.root, 'evidence-bits')
+        buildSessionEvidencePack({ replay, outDir: bitsDir })
+        const bitsManifestPath = join(bitsDir, 'manifest.json')
+        const bitsManifest = JSON.parse(readFileSync(bitsManifestPath, 'utf8')) as {
+          replay: Record<string, unknown>
+        }
+        bitsManifest.replay['seqOk'] = false
+        writeFileSync(bitsManifestPath, `${JSON.stringify(bitsManifest, null, 2)}\n`, 'utf8')
+        const bitsVerdict = verifySessionEvidencePack(bitsDir)
+        expect(bitsVerdict.ok).toBe(false)
+        expect(bitsVerdict.findings.some((line) => line.includes('子判决位'))).toBe(true)
       } finally {
         session.cleanup()
       }

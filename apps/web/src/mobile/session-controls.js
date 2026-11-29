@@ -141,43 +141,69 @@ export function createSessionControls(host, options) {
     return result
   }
 
+  /**
+   * BAH-2026-11-29-023：两个不可逆动作共用在飞锁。
+   * 连点会重复 handoff/fork，且确认 resolver 会被后一次覆盖；确认前就要禁用。
+   */
+  let actionInFlight = false
+
   handoffButton.addEventListener('click', async () => {
-    // 不可逆状态先确认：移动渠道没有交回入口（`POST /api/handoff/resume` 恒 404），
-    // 一次误点就会把演示现场变成"智能体不再响应"。
-    if (typeof options.confirm === 'function') {
-      const approved = await options.confirm(
-        '接管后智能体停止响应，且只能在坐席工作台交回会话。确定转人工？',
-      )
-      if (approved !== true) return
+    if (actionInFlight) return
+    actionInFlight = true
+    handoffButton.disabled = true
+    forkButton.disabled = true
+    try {
+      // 不可逆状态先确认：移动渠道没有交回入口（`POST /api/handoff/resume` 恒 404），
+      // 一次误点就会把演示现场变成"智能体不再响应"。
+      if (typeof options.confirm === 'function') {
+        const approved = await options.confirm(
+          '接管后智能体停止响应，且只能在坐席工作台交回会话。确定转人工？',
+        )
+        if (approved !== true) return
+      }
+      const result = await client.handoff('用户在移动壳请求人工')
+      if (!result.ok) {
+        notify(`转人工失败：${failureTextOf(result)}`, 'warning')
+        return
+      }
+      applyActive(true, result.data)
+      notify('已请求人工接管：智能体暂停响应；你的消息会被记录，人工处理期间不会驱动智能体')
+    } finally {
+      actionInFlight = false
+      handoffButton.disabled = false
+      forkButton.disabled = false
     }
-    const result = await client.handoff('用户在移动壳请求人工')
-    if (!result.ok) {
-      notify(`转人工失败：${failureTextOf(result)}`, 'warning')
-      return
-    }
-    applyActive(true, result.data)
-    notify('已请求人工接管：智能体暂停响应；你的消息会被记录，人工处理期间不会驱动智能体')
   })
 
   forkButton.addEventListener('click', async () => {
+    if (actionInFlight) return
     // 默认边界 = 最近一个已完成的 turn（turn/end 帧）；没有就不发请求（不猜 0）
     const turn = latestCompletedTurn()
     if (turn === undefined) {
       notify('还没有可回退的完整轮次', 'warning')
       return
     }
-    const result = await client.fork(turn)
-    if (!result.ok) {
-      // 409 = 接管中不能分叉；移动端没有交回入口，文案必须给出真正的出路，
-      // 不能照抄服务端的"先交回会话"就把用户支到一条不存在的路上。
-      if (result.code === 'handoff-active' || result.status === 409) {
-        notify('接管期间无法回退：请在坐席工作台交回会话，或结束本次接管会话后重试。', 'warning')
+    actionInFlight = true
+    handoffButton.disabled = true
+    forkButton.disabled = true
+    try {
+      const result = await client.fork(turn)
+      if (!result.ok) {
+        // 409 = 接管中不能分叉；移动端没有交回入口，文案必须给出真正的出路，
+        // 不能照抄服务端的"先交回会话"就把用户支到一条不存在的路上。
+        if (result.code === 'handoff-active' || result.status === 409) {
+          notify('接管期间无法回退：请在坐席工作台交回会话，或结束本次接管会话后重试。', 'warning')
+          return
+        }
+        notify(`回退失败：${failureTextOf(result)}`, 'warning')
         return
       }
-      notify(`回退失败：${failureTextOf(result)}`, 'warning')
-      return
+      notify(`已从第 ${String(turn)} 步分叉，原会话保留可查（不会删除、不会改写）`)
+    } finally {
+      actionInFlight = false
+      handoffButton.disabled = false
+      forkButton.disabled = false
     }
-    notify(`已从第 ${String(turn)} 步分叉，原会话保留可查（不会删除、不会改写）`)
   })
 
   /** 从已渲染帧里取最近一个 `turn/end`（数据来源见 options.latestTurn）。 */

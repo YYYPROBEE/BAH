@@ -70,6 +70,15 @@ export function createEffectsList(host) {
     get turns() {
       return [...byTurn.keys()].sort((left, right) => right - left)
     },
+    /**
+     * BAH-2026-11-29-007：快照缺席清场。
+     * 快照里已没有 `effects` 帧时，上一轮的"已发生操作"清单必须消失——
+     * 残留清单会被读成**当前这轮**已发生的资金动作。
+     */
+    reset() {
+      byTurn.clear()
+      rerender()
+    },
     dispose() {
       byTurn.clear()
       node.remove()

@@ -33,6 +33,7 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { PLAN_SERVICE, SESSION_FILES, boot, createCatalog, testRunContext } from '@bah/host'
+import { APPROVAL_SERVICE, createHeadlessResponder } from '@bah/interaction'
 import { SESSION_SERVICE, type Plan, type PlanRunSummary } from '@bah/runtime'
 
 import { loadBundles } from '../packages/cli/src/bundles.ts'
@@ -244,6 +245,21 @@ try {
   const session = app.ctx.get(SESSION_SERVICE)
 
   /**
+   * BAH-2026-11-29-033：演示按 `callId` 显式装测试审批人。
+   *
+   * plan profile 是 `responder: none`（无人应答 = 拒绝，这是正确的生产语义），
+   * 但演示脚本必须在无人值守下跑通"ask → 批准 → 核销"。这里装一个**只认本脚本
+   * 计划票据**（callId 以 `demo-` 开头）的夹具，不恢复全局自动批准：
+   * 其它来源的票据照旧走窗口代签或超时拒绝。
+   */
+  const disposeApprover = app.ctx.get(APPROVAL_SERVICE).attach({
+    ...createHeadlessResponder({ decision: 'allowed-once', verifyChallenge: true }),
+    id: 'demo-plan-approver',
+    accepts: (input) =>
+      input.authorization?.kind !== 'window' && input.callId.startsWith('demo-'),
+  })
+
+  /**
    * 取"本次 run 产生的事件"：**按事件流长度切片**，不按 `planId` 过滤。
    *
    * 为什么不能按 `planId` 过滤：`tool/call` 的载荷里没有 `planId`（只有 `callId`），
@@ -347,6 +363,7 @@ try {
         : `${options.only} 场景成立（其余场景本次未运行，不作结论）`
     console.log(`\nPASS：${String(asserted)} 条断言全过 —— ${conclusion}`)
   }
+  disposeApprover()
 } finally {
   await app.dispose('demo-plan-done')
 }

@@ -314,6 +314,21 @@ export function createPlanSteps(host, deps) {
     get steps() {
       return steps
     },
+    /**
+     * BAH-2026-11-29-007：快照缺席清场。
+     * 快照里已没有 dag/goal/todo 投影时，步骤、目标条、待办与工具缓存一起清掉，
+     * 不得把上一轮的计划残留成"当前正在执行"。
+     */
+    reset() {
+      steps = []
+      toggled.clear()
+      toolNodes.clear()
+      toolFrames.clear()
+      clear(goalSlot)
+      clear(todoSlot)
+      todoSlot.hidden = true
+      rerender()
+    },
     dispose() {
       toggled.clear()
       toolNodes.clear()

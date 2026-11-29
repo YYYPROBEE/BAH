@@ -785,7 +785,7 @@ export const BANK_TOOL_SPECS = [
   },
 ] as const satisfies readonly BankToolSpec[]
 
-/** 工具名联合（18 个字面量）。 */
+/** 工具名联合（数量以注册表为准，见 `BANK_TOOL_SPECS.length`；不写死数字防漂移）。 */
 export type BankToolName = (typeof BANK_TOOL_SPECS)[number]['name']
 
 /**

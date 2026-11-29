@@ -112,6 +112,12 @@ export interface DeltaFrame {
   readonly kind: 'delta'
   readonly at: number
   readonly text: string
+  /**
+   * BAH-2026-11-29-008 / K-01：稳定唯一的幂等键（`流序号:分片序号`）。
+   * 客户端据此去重——重复补发同一片不得再拼一次正文；
+   * 没有它只能按 `at` 去重，同刻不同文本会被整段丢掉（移动端的丢字根因）。
+   */
+  readonly deltaId?: string
 }
 
 /** 工具卡片三态：待执行 / 完成 / 被拒（含执行失败）。 */
@@ -523,6 +529,12 @@ export interface PlanCardFrame {
     readonly txnId?: string
     readonly reversalTxnId?: string
     readonly amountCents?: number
+    /**
+     * BAH-2026-11-29-010 / K-04：与账本同口径的格式化金额（`formatCents`）。
+     * 前端**只**渲染这个字段，不得自行 `amountCents / 100` 建第二份金额口径；
+     * 缺省时前端省略金额、保留冲正状态。
+     */
+    readonly amountText?: string
     readonly code?: string
   }
   /** 节点数（卡片摘要用；明细在 DAG 帧）。 */

@@ -290,7 +290,8 @@ confirmed(amount, callId) =
 | POST | `/api/admin/halt/unfreeze-request` | 会话内发起一次 U 盾 MFA 审批，签发解除票据（无应答者 → 409） | admin token + 回环 | 200 / 400 / 401 / 403 / 404 / 405 / 409 / 503 |
 | POST | `/api/admin/halt/unfreeze` | 凭票据解除 HALT（唯一解除路径；没有 `force`） | admin token + 回环 | 200 / 400 / 401 / 403 / 404 / 405 / 409 / 503 |
 | GET | `/api/session` | 会话与能力位：`{ sessionId, lastSeq, capabilities }` | Web 凭证（任一角色） | 200 / 401 |
-| GET | `/api/events` | SSE：先全量快照，再推 frame / delta / 心跳事件（`event: heartbeat`）；static 模式凭证可用 `?token=`（password 模式只认 cookie）；连接满 → 503 | Web 凭证（任一角色） | 200 / 400 / 401 / 503 |
+| POST | `/api/events/ticket` | BAH-005：换一次性 SSE 票据（Bearer 走请求头）；`GET /api/events` 只认 `?ticket=`，不再接受 `?token=` | Web 凭证（任一角色） | 200 / 401 / 409 |
+| GET | `/api/events` | SSE：先全量快照，再推 frame / delta / 心跳事件（`event: heartbeat`）；static 模式用 `POST /api/events/ticket` 换的一次性 `?ticket=`（BAH-005，不再接受长期 `?token=`；password 模式只认 cookie）；连接满 → 503 | Web 凭证（任一角色） | 200 / 400 / 401 / 503 |
 | GET | `/api/metrics` | 单机指标：turn / 工具成功失败 / 审批分布 / token 与成本 / 工具耗时分位 / SSE 连接数；第一层带 `tenant` | Web 凭证（任一角色） | 200 / 400 / 401 |
 | GET | `/api/trace` | 轨迹：事件派生的 span 森林；`?format=chrome` 导出 Chrome Trace（Perfetto 可直接打开）；当前按调试面处理（ROLES），生产应收窄到 auditor/admin | Web 凭证（任一角色） | 200 / 400 / 401 / 503 |
 | POST | `/api/session/fork` | 在 turn 边界分叉新会话 `{ turn }`（旧会话原样封存；新会话仅进程内存在） | Web 凭证（customer / admin） + CSRF | 200 / 400 / 401 / 403 / 404 / 405 / 409 / 500 |
@@ -403,7 +404,7 @@ HALT 期间新 turn 的 `/api/turn` 返回 **423 `safety-halted`**（不是 500�
 - **页面载体**：响应 `index.html` 时注入 `<meta name="bah-web-token">`，同源脚本读取后放进请求头。
   跨源页面读不到这个响应体（没有 CORS）——但这是访问凭证，不是登录；CSRF 另有 §7.2.2 的
   双提交校验，不靠"读不到响应体"这条隐式边界。
-- **SSE 例外**：`EventSource` 不能设请求头，只有 `GET /api/events` 接受 `?token=`；其余接口不认查询参数。
+- **SSE 例外（BAH-005 起）**：`EventSource` 不能设请求头，浏览器先 `POST /api/events/ticket`（Bearer 走**请求头**）换一张 30s、核销即毁的一次性票据，再用 `GET /api/events?ticket=` 建连；**长期凭证一律不得出现在任何请求 URL**（旧的 `?token=` 已废弃，一律 401）。能设请求头的客户端仍可直接用 `Authorization`。其余接口不认查询参数。
 - **健康探针公开**：编排器与演示脚本只问"还活着吗"，不拿凭证。
 
 约定：

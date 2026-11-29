@@ -220,3 +220,43 @@ describe('W05 · 三态路由', () => {
     expect(outcome.text).toBe(refusalText(PROHIBITED_CLAIM_CODE))
   })
 })
+
+describe('BAH-2026-11-29-012 · 证据句级归属（主体 + 金额同单元）', () => {
+  it('跨账户洗白：回复说"尾号 1234 已转出 800 元"，证据只有"尾号 5678"那笔 → reject', () => {
+    const outcome = verifyReply({
+      text: '尾号 1234 已转出 800 元。',
+      evidence: ['尾号 5678：转账成功 800 元。'],
+    })
+    expect(outcome.rejected).toBe(1)
+    expect(outcome.decision).toBe('reject')
+  })
+
+  it('同句正例：主体、金额、动作在同一证据句 → verified', () => {
+    const outcome = verifyReply({
+      text: '尾号 1234 已转出 800 元。',
+      evidence: ['尾号 1234：转账成功 800 元。'],
+    })
+    expect(outcome.rejected).toBe(0)
+    expect(outcome.needsEvidence).toBe(0)
+    expect(outcome.decision).toBe('pass')
+  })
+
+  it('跨账户余额同样不得洗白：主体不匹配 → needs-evidence', () => {
+    const outcome = verifyReply({
+      text: '尾号 1234 的余额是 ¥50,000.00。',
+      evidence: ['尾号 5678：余额 ¥50,000.00。'],
+    })
+    // 尾号断言本身也失去了"同句金额"支撑，两条断言都进 needs-evidence
+    expect(outcome.needsEvidence).toBeGreaterThanOrEqual(1)
+    expect(outcome.decision).toBe('annotate')
+  })
+
+  it('同一主体、跨 amount/balance 桶仍算命中（不误伤表格回复）', () => {
+    const outcome = verifyReply({
+      text: '尾号 5678 的余额是 ¥50,000.00。',
+      evidence: ['尾号 5678：余额 ¥50,000.00，可用 ¥0.00。'],
+    })
+    expect(outcome.needsEvidence).toBe(0)
+    expect(outcome.decision).toBe('pass')
+  })
+})

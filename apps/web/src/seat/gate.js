@@ -4,6 +4,8 @@
  * 三条硬约束：
  * 1. 坐席 token **只存 sessionStorage**（关标签即失效，不跨标签共享），
  *    不进 localStorage、不进 URL、不进 cookie；
+ *    BAH-005：SSE 也不再拼 `?token=`——先用请求头里的 Bearer 换一次性
+ *    `?ticket=`（`transport.js` 的 `connectEvents`），长期凭证不出现在任何请求 URL。
  * 2. 服务端**不注入**坐席 token（`/operator` 是原样 HTML），首次必然要求手输；
  * 3. `sessionStorage` 在隐私模式 / 沙箱 iframe 里可能抛 `SecurityError`——
  *    此时用模块级内存变量兜底，否则坐席会陷入"输入了 token 但页面一直要求重输"。

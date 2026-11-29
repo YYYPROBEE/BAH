@@ -187,3 +187,62 @@ describe('store · 接管帧（B3 / I18）', () => {
     expect(replayed.state().handoffWarn).toEqual(store.state().handoffWarn)
   })
 })
+
+describe('BAH-2026-11-29-008 · delta 幂等与 seq 单调闸', () => {
+  it('重复帧：同一 seq 再推一次不覆盖新状态', () => {
+    const store = createStore()
+    store.apply({ kind: 'tool', seq: 1, callId: 'c1', state: 'pending' })
+    store.apply({ kind: 'tool', seq: 2, callId: 'c1', state: 'done' })
+    store.apply({ kind: 'tool', seq: 2, callId: 'c1', state: 'done' })
+    store.apply({ kind: 'tool', seq: 1, callId: 'c1', state: 'pending' })
+
+    const frames = store.state().frames
+    expect(frames).toHaveLength(1)
+    expect(frames[0].state).toBe('done')
+  })
+
+  it('乱序 / 回退帧：旧 seq 不得把资金状态拉回旧值', () => {
+    const store = createStore()
+    store.apply({ kind: 'tool', seq: 5, callId: 'c1', state: 'done' })
+    store.apply({ kind: 'tool', seq: 3, callId: 'c1', state: 'pending' })
+    expect(store.state().frames[0].state).toBe('done')
+  })
+
+  it('delta：同一 deltaId 补发两次只拼一次正文', () => {
+    const store = createStore()
+    store.apply({ kind: 'delta', at: 1, text: '你', deltaId: 's1:1' })
+    store.apply({ kind: 'delta', at: 1, text: '你', deltaId: 's1:1' })
+    store.apply({ kind: 'delta', at: 1, text: '好', deltaId: 's1:2' })
+    expect(store.state().streamText).toBe('你好')
+  })
+
+  it('delta：同 at 不同文本不丢字（不再按 at 去重）', () => {
+    const store = createStore()
+    store.apply({ kind: 'delta', at: 1, text: '第一段', deltaId: 's1:1' })
+    store.apply({ kind: 'delta', at: 1, text: '第二段', deltaId: 's1:2' })
+    expect(store.state().streamText).toBe('第一段第二段')
+  })
+
+  it('delta：turn 边界清空幂等键（新轮可复用流序号）', () => {
+    const store = createStore()
+    store.apply({ kind: 'delta', at: 1, text: '旧轮', deltaId: 's1:1' })
+    store.apply({ kind: 'turn', seq: 2, at: 2, turn: 2, phase: 'start' })
+    store.apply({ kind: 'delta', at: 3, text: '新轮', deltaId: 's1:1' })
+    expect(store.state().streamText).toBe('新轮')
+  })
+
+  it('同代旧快照不回退；新代低 seq 快照显式重置', () => {
+    const store = createStore()
+    store.apply({ kind: 'snapshot', sessionId: 's1', maxSeq: 5, frames: [notice(5)] })
+    store.apply(notice(6))
+
+    // 同代旧快照（maxSeq=3 < 6）：拒绝回退
+    store.apply({ kind: 'snapshot', sessionId: 's1', maxSeq: 3, frames: [notice(3)] })
+    expect(store.state().frames.map((frame) => frame.seq)).toEqual([5, 6])
+
+    // 新代（服务重启）：允许显式重置到低 seq
+    store.apply({ kind: 'snapshot', sessionId: 's2', maxSeq: 1, frames: [notice(1)] })
+    expect(store.state().frames.map((frame) => frame.seq)).toEqual([1])
+    expect(store.state().sessionId).toBe('s2')
+  })
+})

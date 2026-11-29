@@ -29,6 +29,7 @@ import {
   handleHealth,
   handleInterrupt,
   handleSession,
+  handleSseTicket,
   handleTurn,
 } from './handlers/session.ts'
 import { AUTH_HANDLERS } from './handlers/auth.ts'
@@ -56,6 +57,7 @@ const HANDLERS: Readonly<Record<RouteHandler, WebHandler>> = {
   sessions: handleSessionList,
   'session-read': handleSessionRead,
   events: handleEvents,
+  'events-ticket': handleSseTicket,
   metrics: handleMetrics,
   trace: handleTrace,
   turn: handleTurn,

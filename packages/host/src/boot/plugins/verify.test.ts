@@ -234,7 +234,11 @@ describe('safety:verify · 装配与出站文本', () => {
       const events = lying.app.ctx.get(SESSION_SERVICE).events()
       const text = assistantTexts(events).at(-1) ?? ''
       expect(text.startsWith('【未核实】')).toBe(true)
-      expect(assertionEvents(events).at(-1)).toMatchObject({ verified: 1, needsEvidence: 1 })
+      // BAH-2026-11-29-012 收紧后：篡改数字必然进 needs-evidence；
+      // 与主体同行/同工具出参的断言可能一并进（不再只按全局值池放行）。
+      const latest = assertionEvents(events).at(-1)
+      expect(latest?.needsEvidence ?? 0).toBeGreaterThanOrEqual(1)
+      expect(latest?.verified ?? 0).toBeLessThan(2)
     } finally {
       await lying.app.dispose('test')
       rmSync(lying.dir, { recursive: true, force: true })

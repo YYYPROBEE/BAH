@@ -67,27 +67,48 @@ export function renderRiskQuestionnaire(frame, deps = {}) {
   /** 一道题（三个选项以内，单选）。 */
   function renderQuestion(question) {
     const options = el('div', { class: 'risk-form__options', role: 'radiogroup' })
+    const buttons = []
     for (const option of question.options) {
       const button = el('button', {
         class: 'risk-form__option',
         type: 'button',
         role: 'radio',
         'aria-checked': 'false',
+        // BAH-027：radiogroup 的 roving tabindex —— 整卷只留一个 Tab 停点，
+        // 组内用方向键移动；否则每道题的每个选项都进 Tab 序列，键盘导航变成二十几次 Tab。
+        tabindex: buttons.length === 0 ? '0' : '-1',
         dataset: { role: 'risk-option', index: String(question.index), key: option.key },
         disabled: submit === null,
         onclick: () => pick(question.index, option.key),
       }, [
         el('span', { class: 'risk-form__option-text', text: option.text }),
       ])
+      buttons.push(button)
       options.append(button)
     }
+    options.addEventListener('keydown', (event) => {
+      if (buttons.length === 0) return
+      const current = buttons.indexOf(document.activeElement)
+      if (current < 0) return
+      let next = current
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (current + 1) % buttons.length
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (current - 1 + buttons.length) % buttons.length
+      else if (event.key === 'Home') next = 0
+      else if (event.key === 'End') next = buttons.length - 1
+      else return
+      event.preventDefault()
+      const target = buttons[next]
+      if (target === undefined || target.disabled) return
+      target.focus()
+      pick(question.index, question.options[next]?.key)
+    })
     return el('fieldset', { class: 'risk-form__question', dataset: { index: String(question.index) } }, [
       el('legend', { text: `第 ${question.index} 题 ${question.title}` }),
       options,
     ])
   }
 
-  /** 选中一题：同题互斥，只改 `aria-checked`，不重排 DOM。 */
+  /** 选中一题：同题互斥，只改 `aria-checked` 与 roving tabindex，不重排 DOM。 */
   function pick(index, key) {
     if (inFlight) return
     chosen.set(index, key)
@@ -97,6 +118,8 @@ export function renderRiskQuestionnaire(frame, deps = {}) {
         const active = button.dataset.key === key
         button.dataset.selected = active ? 'true' : 'false'
         button.setAttribute('aria-checked', active ? 'true' : 'false')
+        // BAH-027：选中项成为该组的唯一 Tab 停点
+        button.setAttribute('tabindex', active ? '0' : '-1')
       }
     }
     refresh()

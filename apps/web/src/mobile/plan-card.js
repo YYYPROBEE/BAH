@@ -16,6 +16,8 @@ const STATE = {
   // 与桌面 `views/plan-card.js` 同口径（提示词 4-2）
   expired: { label: '已过期', cls: 'ds-tag' },
   'needs-reconfirm': { label: '待重新确认', cls: 'ds-tag ds-tag--warning' },
+  // BAH-2026-11-29-009：未知状态独立视图，禁止回退到 armed（"已授权"）
+  unknown: { label: '状态未知', cls: 'ds-tag' },
 }
 
 const TIER = { strict: '严格', standard: '标准', wide: '宽档' }
@@ -44,10 +46,8 @@ const COMPENSATION = {
 
 function compensationText(compensation) {
   const label = COMPENSATION[compensation.kind] ?? String(compensation.kind)
-  const money =
-    typeof compensation.amountCents === 'number'
-      ? ` ¥${(compensation.amountCents / 100).toFixed(2)}`
-      : ''
+  // BAH-2026-11-29-010：只吃投影的 `amountText`，前端不做 amountCents 换算（第二金额口径）
+  const money = typeof compensation.amountText === 'string' ? ` ${compensation.amountText}` : ''
   const txn = typeof compensation.txnId === 'string' ? `（原流水 ${compensation.txnId}）` : ''
   const code = typeof compensation.code === 'string' ? `（${compensation.code}）` : ''
   return `${label}${money}${txn}${code}`
@@ -69,7 +69,7 @@ function formatAt(epochMs) {
  * @returns {HTMLElement}
  */
 export function renderPlanCard(frame) {
-  const state = STATE[frame.state] ?? STATE.armed
+  const state = STATE[frame.state] ?? STATE.unknown
   const tier = TIER[frame.tier] ?? frame.tier
   const conditions = Array.isArray(frame.conditions) ? frame.conditions : []
 

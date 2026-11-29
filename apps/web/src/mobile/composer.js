@@ -115,6 +115,8 @@ export function createComposer(host, deps) {
 
   let inFlight = false
   let blockTimer = null
+  /** BAH-013：限流封锁截止时刻（ms）；所有发送入口共用的同一判据。 */
+  let blockedUntil = 0
   let running = false
   /** 上一次失败、可原样重发的文本；成功后清空。 */
   let lastFailedText = null
@@ -191,9 +193,13 @@ export function createComposer(host, deps) {
     blockTimer = null
     if (remain <= 0) {
       // 没有可信的 retry-after 就不要编一个倒计时：说"稍后再试"，按钮保持可用
+      blockedUntil = 0
       showError('操作太频繁，请稍后再试。')
       return
     }
+    // BAH-2026-11-29-013：封锁态是**时间窗**（不是只看按钮 disabled），
+    // Enter / chips / 重试都必须走同一个判据。
+    blockedUntil = Date.now() + remain * 1000
     let left = remain
     sendButton.disabled = true
     const text = () => `操作太频繁，请 ${String(left)} 秒后再试。`
@@ -206,6 +212,7 @@ export function createComposer(host, deps) {
       }
       clearInterval(blockTimer)
       blockTimer = null
+      blockedUntil = 0
       syncSendEnabled()
       clearError()
     }, 1000)
@@ -213,6 +220,8 @@ export function createComposer(host, deps) {
 
   async function send(rawText) {
     const text = (rawText ?? input.value).trim()
+    // BAH-013：限流倒计时期间任何入口（Enter / chips / 重试）都不得再发。
+    if (Date.now() < blockedUntil) return
     // 本轮未收口时不再接受第二次发送：chips 连点的主因是 `inFlight` 只盖住 HTTP 往返。
     if (text.length === 0 || inFlight || running) return
     // 手抖双击：同一句话在 600ms 内只发一次（上一轮结束后再发同一句仍允许）。

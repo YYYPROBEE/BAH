@@ -66,13 +66,26 @@ export function createComposerView(options) {
     resumeForm,
   ])
 
+  /**
+   * BAH-2026-11-29-019：在飞锁。坐席回复没有幂等键，双击 = 给客户发两条。
+   * `update()` 的后台刷新也不得把在飞的按钮重新点亮。
+   */
+  let inFlight = false
+
   sendForm.addEventListener('submit', async (event) => {
     event.preventDefault()
+    if (inFlight) return
     const text = input.value.trim()
     if (text === '') return
+    inFlight = true
     sendButton.disabled = true
-    const result = await options.onSend(text)
-    sendButton.disabled = false
+    let result
+    try {
+      result = await options.onSend(text)
+    } finally {
+      inFlight = false
+    }
+    sendButton.disabled = input.disabled
     if (!result.ok) {
       options.notify(
         result.code === 'handoff-text-too-long'
@@ -82,11 +95,16 @@ export function createComposerView(options) {
       )
       return
     }
-    input.value = ''
-    input.style.height = ''
+    // BAH-019：只有输入框仍是**原文**才清空——后台刷新/下一句已开始编辑时不得覆盖草稿
+    if (input.value.trim() === text) {
+      input.value = ''
+      input.style.height = ''
+    }
   })
 
   input.addEventListener('keydown', (event) => {
+    // BAH-2026-11-29-020：中文选词的回车是"上屏"，不是"发送给客户"
+    if (event.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       sendForm.requestSubmit()
@@ -108,7 +126,8 @@ export function createComposerView(options) {
   function update(view) {
     const active = view.summary?.active === true
     input.disabled = !active
-    sendButton.disabled = !active
+    // BAH-019：在飞期间即使后台刷新（active 仍为 true）也不得重开按钮
+    sendButton.disabled = !active || inFlight
     handover.disabled = !active
     resumeButton.disabled = !active
     count.textContent = `已发言 ${String(view.summary?.operatorMessages ?? 0)} 条`

@@ -464,15 +464,15 @@ describe('底部抽屉审批', () => {
     expect(sheet.state).toBe('open')
   })
 
-  it('decide 网络失败 ⇒ 回 open 并可重试（不静默吞错）', async () => {
-    decide.mockResolvedValue({ ok: false, code: 'network-error', message: '网络不可达' })
+  it('decide 确定性失败 ⇒ 回 open 并可重试（不静默吞错）；网络错误另见 BAH-004', async () => {
+    decide.mockResolvedValue({ ok: false, code: 'submit-failed', message: '票据已裁决' })
     const sheet = mount()
 
     q('approve').dispatchEvent(new Event('click'))
     await flush()
 
     expect(sheet.state).toBe('open')
-    expect(text('error')).toBe('提交失败：网络不可达')
+    expect(text('error')).toBe('提交失败：票据已裁决')
     expect(onError).toHaveBeenCalledTimes(1)
 
     decide.mockResolvedValue({ ok: true })
@@ -565,6 +565,70 @@ describe('底部抽屉审批', () => {
     sheet.dispose()
     expect(host.querySelector('[data-role="backdrop"]')).toBeNull()
     expect(reminderHost.querySelector('[data-role="reminder"]')).toBeNull()
+  })
+
+  it('BAH-001：红级无 challenge ⇒ 批准禁用 + 常驻警示，decide 零调用', async () => {
+    mount(approvalFrame({ tier: 'red' }))
+    expect(q('approve').disabled).toBe(true)
+    expect(q('red-missing-challenge')).not.toBeNull()
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    expect(decide).toHaveBeenCalledTimes(0)
+    expect(verify).toHaveBeenCalledTimes(0)
+  })
+
+  it('BAH-001：红级有 challenge ⇒ 不显示缺渠道警示，仍走先验证后批准', async () => {
+    mount(approvalFrame({ tier: 'red', challenge: 'sms' }))
+    expect(q('red-missing-challenge')).toBeNull()
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(decide).toHaveBeenCalledTimes(1)
+  })
+
+  it('BAH-002：verify 在飞时半途关闭 ⇒ 释放验证结果后 decide 零调用', async () => {
+    let release
+    verify.mockImplementation(
+      () => new Promise((resolve) => { release = () => resolve({ ok: true, code: 'ok', message: '' }) }),
+    )
+    const sheet = mount(approvalFrame({ tier: 'red', challenge: 'sms' }))
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    expect(verify).toHaveBeenCalledTimes(1)
+    sheet.closeByUser()
+    release()
+    await flush()
+    expect(decide).toHaveBeenCalledTimes(0)
+    expect(sheet.state).toBe('closed')
+  })
+
+  it('BAH-002：verify 在飞时换票 ⇒ 旧验证结果不得批准新票', async () => {
+    let release
+    verify.mockImplementation(
+      () => new Promise((resolve) => { release = () => resolve({ ok: true, code: 'ok', message: '' }) }),
+    )
+    const sheet = mount(approvalFrame({ tier: 'red', challenge: 'sms' }))
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    sheet.show(approvalFrame({ ticketId: 'tk-2', callId: 'call-2', tier: 'red', challenge: 'sms' }))
+    vi.advanceTimersByTime(OPEN_MS)
+    release()
+    await flush()
+    expect(decide).toHaveBeenCalledTimes(0)
+    expect(sheet.ticketId).toBe('tk-2')
+  })
+
+  it('BAH-004：network-error ⇒ 结果未知、批准钮保持禁用、不重复 decide', async () => {
+    decide.mockImplementation(async () => ({ ok: false, code: 'network-error', message: '网络不通' }))
+    mount()
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    expect(text('error')).toContain('结果未知')
+    expect(text('error')).not.toContain('提交失败')
+    expect(q('approve').disabled).toBe(true)
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    expect(decide).toHaveBeenCalledTimes(1)
   })
 })
 

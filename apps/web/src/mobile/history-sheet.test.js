@@ -185,4 +185,27 @@ describe('移动端历史面板', () => {
     sheet.close()
     expect(sheet.isOpen()).toBe(false)
   })
+
+  it('BAH-025：Tab 在面板内循环，不落到背景页面', async () => {
+    const { sheet } = mount()
+    await sheet.open()
+    const backdrop = host.querySelector('.m-history-backdrop')
+    const focusable = [
+      ...backdrop.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+    ].filter((item) => item.hidden !== true && item.disabled !== true)
+    expect(focusable.length).toBeGreaterThan(0)
+
+    const first = focusable[0]
+    const last = focusable.at(-1)
+    // 末尾 Tab → 回到首项
+    last.focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    expect(document.activeElement).toBe(first)
+    // 首个 Shift+Tab → 回到末项
+    first.focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
+    expect(document.activeElement).toBe(last)
+
+    sheet.close()
+  })
 })

@@ -382,3 +382,137 @@ describe('审批弹窗 · 定时器', () => {
     expect(controller.isOpen()).toBe(false)
   })
 })
+
+describe('BAH-2026-11-29-001 · 红级缺 challenge 必须 fail-closed', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('红级无 challenge：批准禁用 + 常驻警示，点击不发起 decide', async () => {
+    const { root, calls } = setup(approval({ tier: 'red' }))
+    const approve = root.querySelector('.ds-btn--brand')
+    expect(approve.disabled).toBe(true)
+    expect(root.querySelector('[data-role="red-missing-challenge"]')).not.toBeNull()
+    approve.dispatchEvent(new Event('click'))
+    await Promise.resolve()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('红级有 challenge：仍走"先验证后批准"，不受新门影响', async () => {
+    const { root, calls } = setup(approval({ tier: 'red', challenge: 'sms' }))
+    const approve = root.querySelector('.ds-btn--brand')
+    expect(approve.disabled).toBe(true)
+    expect(root.querySelector('[data-role="red-missing-challenge"]')).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('非红级无 challenge：不触发新门（黄级可直接进入提交流程）', () => {
+    const { root } = setup(approval({ tier: 'yellow' }))
+    const approve = root.querySelector('.ds-btn--brand')
+    expect(approve.disabled).toBe(false)
+    expect(root.querySelector('[data-role="red-missing-challenge"]')).toBeNull()
+  })
+})
+
+describe('BAH-2026-11-29-002 · 审批异步续体代次校验', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('verify 在飞时换票：旧验证结果不得解锁新票的批准钮', async () => {
+    let release
+    const root = document.createElement('div')
+    document.body.append(root)
+    const calls = []
+    const controller = createApprovalController(root, {
+      onDecision: async (...args) => { calls.push(args); return { ok: true } },
+      onVerify: () => new Promise((resolve) => { release = () => resolve({ ok: true }) }),
+    })
+    controllers.push(controller)
+    controller.show(approval({ tier: 'red', challenge: 'sms' }))
+    const verifyBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === '开始验证')
+    verifyBtn.dispatchEvent(new Event('click'))
+    await Promise.resolve()
+
+    controller.show(approval({ ticketId: 'ticket:call-2', callId: 'call-2', tier: 'red', challenge: 'sms' }))
+    const newApprove = root.querySelector('.ds-btn--brand')
+    expect(newApprove.disabled).toBe(true)
+
+    release()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(newApprove.disabled).toBe(true)
+    expect(root.querySelector('.approval__hint').textContent).not.toContain('验证通过')
+    expect(calls).toHaveLength(0)
+  })
+
+  it('提交在飞时销毁：旧响应不得再写 hint / 恢复按钮', async () => {
+    let release
+    const root = document.createElement('div')
+    document.body.append(root)
+    const controller = createApprovalController(root, {
+      onDecision: () => new Promise((resolve) => { release = () => resolve({ ok: false, reason: 'x' }) }),
+      onVerify: async () => ({ ok: true }),
+    })
+    controllers.push(controller)
+    controller.show(approval())
+    root.querySelector('.ds-btn--brand').dispatchEvent(new Event('click'))
+    await Promise.resolve()
+    const hint = root.querySelector('.approval__hint')
+    controller.clear()
+    release()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(hint.textContent).toBe('提交中…')
+    expect(root.querySelector('.ds-backdrop')).toBeNull()
+  })
+})
+
+describe('BAH-2026-11-29-004 · 网络错误 = 结果未知（不得恢复重试）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('status:0 断响应：显示结果未知、按钮保持禁用、不重复 decide', async () => {
+    let count = 0
+    const root = document.createElement('div')
+    document.body.append(root)
+    const controller = createApprovalController(root, {
+      onDecision: async () => { count += 1; return { ok: false, status: 0, code: 'network-error', reason: 'fetch failed' } },
+      onVerify: async () => ({ ok: true }),
+    })
+    controllers.push(controller)
+    controller.show(approval())
+    const approve = root.querySelector('.ds-btn--brand')
+    approve.dispatchEvent(new Event('click'))
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const hint = root.querySelector('.approval__hint')
+    expect(hint.textContent).toContain('结果未知')
+    expect(hint.textContent).not.toContain('提交失败')
+    expect(approve.disabled).toBe(true)
+    approve.dispatchEvent(new Event('click'))
+    await Promise.resolve()
+    expect(count).toBe(1)
+  })
+
+  it('确定性失败（4xx）：仍按原口径恢复重试', async () => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const controller = createApprovalController(root, {
+      onDecision: async () => ({ ok: false, status: 409, code: 'already-decided', reason: '票据已裁决' }),
+      onVerify: async () => ({ ok: true }),
+    })
+    controllers.push(controller)
+    controller.show(approval())
+    const approve = root.querySelector('.ds-btn--brand')
+    approve.dispatchEvent(new Event('click'))
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(root.querySelector('.approval__hint').textContent).toContain('提交失败')
+    expect(approve.disabled).toBe(false)
+  })
+})

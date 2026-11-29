@@ -714,3 +714,34 @@ describe('注册与销毁', () => {
     expect(service.pendingCount).toBe(0)
   })
 })
+
+describe('BAH-2026-11-29-001 红级缺 challenge 必须 fail-closed', () => {
+  it('仲裁路径：红级无 challenge，应答者答 allowed-once ⇒ rejected/challenge-required', async () => {
+    const service = new ApprovalService({ sessionId, now: clock().now, timer: manualTimer().timer })
+    service.attach(answerWith('web', { decision: 'allowed-once' }))
+
+    const result = await service.handle(
+      request({ summary: { title: '执行 transfer_create', amount: 800, tier: 'red' } }),
+      async (value) => value,
+    )
+    expect(result.decision).toEqual({ decision: 'rejected', reason: 'challenge-required' })
+  })
+
+  it('下游已裁决路径：红级无 challenge，下游给 allowed-once ⇒ rejected/challenge-required', async () => {
+    const service = new ApprovalService({ sessionId, now: clock().now, timer: manualTimer().timer })
+
+    const result = await service.handle(
+      request({ summary: { title: '执行 transfer_create', amount: 800, tier: 'red' } }),
+      async (value) => ({ ...value, decision: { decision: 'allowed-once' } }),
+    )
+    expect(result.decision).toEqual({ decision: 'rejected', reason: 'challenge-required' })
+  })
+
+  it('黄级无 challenge 不受影响（不引入过杀）', async () => {
+    const service = new ApprovalService({ sessionId, now: clock().now, timer: manualTimer().timer })
+    service.attach(answerWith('web', { decision: 'allowed-once' }))
+
+    const result = await service.handle(request(), async (value) => value)
+    expect(result.decision.decision).toBe('allowed-once')
+  })
+})

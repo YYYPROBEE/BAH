@@ -60,7 +60,7 @@ describe('renderPlanCard（移动端）', () => {
     expect(node.querySelector('[style*="border-left"]')).toBeNull()
   })
 
-  it('未知状态 / 未知授权档 / 未知条件状态都回退到安全默认，不编造', () => {
+  it('未知状态显示"状态未知"（BAH-009）；未知授权档 / 未知条件状态回退安全默认', () => {
     const node = renderPlanCard(
       card({
         state: 'paused',
@@ -69,7 +69,8 @@ describe('renderPlanCard（移动端）', () => {
       }),
     )
     expect(node.dataset.state).toBe('paused')
-    expect(node.textContent).toContain('已授权')
+    expect(node.textContent).toContain('状态未知')
+    expect(node.textContent).not.toContain('已授权')
     expect(node.textContent).toContain('vip档')
     expect(node.textContent).toContain('待复验')
   })
@@ -79,11 +80,20 @@ describe('renderPlanCard（移动端）', () => {
     expect(node.querySelectorAll('.m-plan-card__condition')).toHaveLength(0)
   })
 
-  it('补偿记录渲染「已冲正」行（ADR-0013）', () => {
+  it('补偿记录渲染「已冲正」行（金额取投影 amountText；ADR-0013）', () => {
+    const node = renderPlanCard(
+      card({ compensation: { kind: 'reversed', txnId: 'txn-1', amountCents: 15_900, amountText: '¥159.00' } }),
+    )
+    expect(node.querySelector('.m-plan-card__compensation')?.textContent).toContain('已冲正 ¥159.00')
+  })
+
+  it('BAH-010：只有 amountCents 的老帧不自行换算（省略金额、保留状态）', () => {
     const node = renderPlanCard(
       card({ compensation: { kind: 'reversed', txnId: 'txn-1', amountCents: 15_900 } }),
     )
-    expect(node.querySelector('.m-plan-card__compensation')?.textContent).toContain('已冲正 ¥159.00')
+    const text = node.querySelector('.m-plan-card__compensation')?.textContent
+    expect(text).toContain('已冲正')
+    expect(text).not.toContain('¥')
   })
 
   it('有 lastVerdict 时把已知码翻译成人话，未知码原样展示', () => {
