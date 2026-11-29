@@ -2,13 +2,13 @@
   "measuredAt": "2026-11-29",
   "command": "NODE_EXTRA_CA_CERTS= pnpm test:coverage:all",
   "line": {
-    "covered": 60768,
-    "total": 61792,
-    "pct": 98.34
+    "covered": 61018,
+    "total": 62057,
+    "pct": 98.33
   },
   "packages": {
     "atLeast80": 18,
     "total": 18
   },
-  "note": "2026-11-29 CI（Ubuntu / Node 22.19）HEAD 1a282f2 跑批实测（`pnpm test:coverage:all`，数字取 CI Checks 注解）：行 60768/61792 = 98.34%，包 18/18（18 个包全部 ≥80%，最低 saga 90.34%）。来源：ci run 45626058613 / job 139246439321 的 notice 注解 `coverage 60768/61792 pct 98.34`（取得于 2026-11-29）。相对上一版 60760/61792：覆盖 +8、参与统计行不变。本机 Windows 分母更大（无执行行文件按物理行计入），不能直接用本机数；CI 注解是唯一取值来源。"
+  "note": "2026-11-29 CI（Ubuntu / Node 22.19）HEAD cd2bd7a 跑批实测（`pnpm test:coverage:all`，数字取 CI Checks 注解）：行 61018/62057 = 98.33%（CI 注解原文写 pct 98.32，istanbul 截断；台账按 verify-facts 的 round2 口径记 98.33），包 18/18（同一次跑批的包级 ≥80% 门槛通过）。来源：ci run 46258624689 / job 141332930438 的 notice 注解 `coverage 61018/62057 pct 98.32`（取得于 2026-11-29）。相对上一版 60768/61792：覆盖 +250、参与统计 +265（合并裁决修复批次新增源码行与回归测试）。本机 Windows 分母更大（无执行行文件按物理行计入），不能直接用本机数；CI 注解是唯一取值来源。"
 }

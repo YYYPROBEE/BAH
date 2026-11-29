@@ -8,7 +8,7 @@
 
 | 命令 | 覆盖范围 | 实测 |
 |---|---|---|
-| `pnpm test` | 主仓 `packages/*/src/**/*.test.ts` + `scripts/**/*.test.ts` + `apps/desktop/src/**/*.test.ts` + `apps/im-gateway/{src,test}/**/*.test.ts`（不含 e2e / snapshot / eval / web） | **461 文件 / 5339 用例**（2026-11-29 实测：较 2026-11-25 台账 459/5318 增 2 文件 / 21 例——合并裁决修复 16 例，本批复审补测 5 例 + 1 文件（明细 fail-closed、SSE 票据容量/过期、票据签发面、password 模式换票 409）。**Windows 全量跑时 `apps/im-gateway/test/supervisor.test.ts` 有偶发时序失败（单文件重跑绿），与用例数无关**） |
+| `pnpm test` | 主仓 `packages/*/src/**/*.test.ts` + `scripts/**/*.test.ts` + `apps/desktop/src/**/*.test.ts` + `apps/im-gateway/{src,test}/**/*.test.ts`（不含 e2e / snapshot / eval / web） | **461 文件 / 5337 用例**（2026-11-29 实测：较 2026-11-25 台账 459/5318 增 2 文件 / 19 例——合并裁决修复 14 例，本批复审补测 5 例 + 1 文件（明细 fail-closed、SSE 票据容量/过期、票据签发面、password 模式换票 409）。**Windows 全量跑时 `apps/im-gateway/test/supervisor.test.ts` 有偶发时序失败（单文件重跑绿），与用例数无关**） |
 | `pnpm eval:unit` | 评测包（不在根 vitest include 内） | **22 文件 / 158 用例** |
 | `pnpm test:web` | `apps/web`（DOM / 投影 / 弹窗 / 移动壳交互面） | **49 文件 / 644 用例**（全绿；2026-11-29 实测：较 2026-11-03 的 610 例增 34 例——审批 fail-closed/代次/关键词字段/结果未知、选择题幂等、seq 闸与 delta 幂等、未知状态、补偿 amountText、可访问性与焦点保持） |
 
@@ -20,7 +20,7 @@
 | `pnpm typecheck` | 通过 | `tsc -b` host + client 两套配置 |
 | `pnpm test:snapshot` | 14 文件 / 64 用例（**64 全绿**） | 新增 `scheduled-funds`（定时转账入口 + `fund_lock` 三动作 + 到期代签**成功**（武装预授权）+ 只扣一笔，4 例）；`plan` / `cross-scene` / `subscription-reminder` / `birthday-reminder` 用夹具 overlay 显式放行审批（ADR-0010 后 profile 是 `responder: none`），重录只写快照产物，未改生产 profile |
 | `pnpm check` | **十四步**总闸 | typecheck → lint → build → test → coverage:all → coverage → gate → eval:unit → eval:smoke → eval:baseline → e2e → snapshot → web → rag |
-| `pnpm test:coverage:all` | **行口径 98.34%**（60768/61792）/ **包口径 18/18** | 两个口径必须一起说；18 个包全部 ≥80%（最低 `saga` 90.34%），见台账注记；2026-11-29 CI（Ubuntu / Node 22.19，HEAD `1a282f2`）跑批实测（数值取自 CI 注解 `coverage 60768/61792`，run 45626058613） |
+| `pnpm test:coverage:all` | **行口径 98.33%**（61018/62057）/ **包口径 18/18** | 两个口径必须一起说；18 个包全部 ≥80%（最低 `saga` 90.34%），见台账注记；2026-11-29 CI（Ubuntu / Node 22.19，HEAD `cd2bd7a`）跑批实测（数值取自 CI 注解 `coverage 61018/62057`，注解 pct 98.32 为 istanbul 截断，台账按 round2 记 98.33；run 46258624689） |
 评测平面（`pnpm eval`）：
 
 | 指标 | 实测 |
