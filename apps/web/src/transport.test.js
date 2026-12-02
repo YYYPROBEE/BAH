@@ -160,15 +160,57 @@ describe('transport · SSE 续订（§8）', () => {
     expect(FakeEventSource.instances).toHaveLength(1)
   })
 
-  it('重连有上限（1s × 10 次后停在"已断开"）', async () => {
+  it('显式 maxRetries 才有上限（10 次后停）', async () => {
+    vi.useFakeTimers()
+    const { transport } = await connect({ maxRetries: 10 })
+    for (let index = 0; index < 12; index += 1) {
+      FakeEventSource.instances.at(-1).emit('error')
+      // 指数退避：每次推进到超过封顶值（30s），确保下一轮一定发生。
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushMicro()
+    }
+    expect(FakeEventSource.instances).toHaveLength(11)
+    transport.close()
+  })
+
+  it('缺省不放弃：超过旧上限 10 次仍继续重连', async () => {
     vi.useFakeTimers()
     const { transport } = await connect()
     for (let index = 0; index < 12; index += 1) {
       FakeEventSource.instances.at(-1).emit('error')
-      await vi.advanceTimersByTimeAsync(1000)
+      await vi.advanceTimersByTimeAsync(60_000)
       await flushMicro()
     }
-    expect(FakeEventSource.instances).toHaveLength(11)
+    expect(FakeEventSource.instances.length).toBeGreaterThan(11)
+    transport.close()
+  })
+
+  it('换票失败：先报 offline，再退避重试（不会停在"连接中"）', async () => {
+    vi.useFakeTimers()
+    globalThis.EventSource = FakeEventSource
+    globalThis.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      headers: { get: () => null },
+      json: async () => ({}),
+    }))
+    const statuses = []
+    const transport = connectEvents({
+      onFrame: () => undefined,
+      token: 'web-token',
+      retryDelayMs: 1000,
+      maxRetries: 2,
+      onStatus: (status) => statuses.push(status),
+    })
+    await flushMicro()
+    expect(statuses).toContain('offline')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicro()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushMicro()
+    // 1 次初始 + 2 次重试；票据端点从未成功，EventSource 一次都没建。
+    expect(globalThis.fetch).toHaveBeenCalledTimes(3)
+    expect(FakeEventSource.instances).toHaveLength(0)
     transport.close()
   })
 

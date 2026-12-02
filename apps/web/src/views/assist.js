@@ -148,7 +148,8 @@ function questionOfferOf(text) {
   const normalized = String(text ?? '').replace(/\s+/g, ' ').trim()
   if (normalized === '') return null
   const questions = normalized.match(/[^。！!？?]*[？?]/g) ?? []
-  const question = questions.at(-1)?.trim() ?? ''
+  // 不用 `Array.prototype.at`：旧 Android WebView 没有它，整块追问建议会抛错。
+  const question = questions[questions.length - 1]?.trim() ?? ''
   if (question === '') return null
 
   const match = /(?:需要我|要不要我|是否要|要我|需要)\s*(.+?)(?:吗|呢)?[？?]$/.exec(question)

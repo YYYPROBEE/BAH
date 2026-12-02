@@ -241,10 +241,17 @@ describe('工具卡片 · 账单报告（结构化块替掉机器口径正文）
 })
 
 describe('工具卡片 · 状态兜底', () => {
-  it('未知状态退回 pending，不产出 tool-card--undefined', () => {
+  it('未知状态给独立视图，不产出 tool-card--undefined，也不假装"待执行"', () => {
     const node = renderTool(tool({ state: 'mystery' }))
-    expect(node.className).toContain('tool-card--pending')
+    expect(node.className).toContain('tool-card--unknown')
     expect(node.className).not.toContain('undefined')
     expect(node.dataset.state).toBe('mystery')
+    expect(node.textContent).toContain('状态未知')
+  })
+
+  it('state=failed 显示执行失败（不再沿用 pending 的图标/色调）', () => {
+    const node = renderTool(tool({ state: 'failed' }))
+    expect(node.className).toContain('tool-card--failed')
+    expect(node.textContent).toContain('执行失败')
   })
 })

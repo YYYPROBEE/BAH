@@ -515,4 +515,39 @@ describe('BAH-2026-11-29-004 · 网络错误 = 结果未知（不得恢复重试
     expect(root.querySelector('.approval__hint').textContent).toContain('提交失败')
     expect(approve.disabled).toBe(false)
   })
+
+  it('BAH-2026-12-02：结果未知可收起；offer 不重开；结论只回调 onClosed 一次', async () => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const closed = []
+    const controller = createApprovalController(root, {
+      onDecision: async () => ({ ok: false, status: 0, code: 'network-error', reason: 'fetch failed' }),
+      onVerify: async () => ({ ok: true }),
+      onClosed: (frame) => closed.push(frame),
+    })
+    controllers.push(controller)
+    const frame = approval()
+    controller.show(frame)
+    root.querySelector('.ds-btn--brand').dispatchEvent(new Event('click'))
+    for (let index = 0; index < 3; index += 1) await Promise.resolve()
+
+    expect(root.querySelector('.approval__hint').textContent).toContain('结果未知')
+    // 结果未知不是死锁：Esc 只收起，不再提交 cancelled。
+    root.querySelector('.approval').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await Promise.resolve()
+    expect(root.querySelector('.approval-backdrop')).toBeNull()
+    // 下一次 sync 的"提议打开"必须尊重用户的收起。
+    expect(controller.offer(frame)).toBeNull()
+    expect(root.querySelector('.approval-backdrop')).toBeNull()
+    // 权威结论到达：只回调一次（重复 close 不重复提示）。
+    const closedFrame = {
+      kind: 'approval-closed',
+      ticketId: frame.ticketId,
+      decision: 'allowed-once',
+      label: '已批准（一次性）',
+    }
+    controller.close(closedFrame)
+    controller.close(closedFrame)
+    expect(closed).toHaveLength(1)
+  })
 })

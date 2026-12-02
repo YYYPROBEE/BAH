@@ -241,6 +241,10 @@ export function createPlanSteps(host, deps) {
      * 用户刚按住的展开钮上踢走（窄屏上"点一下展开、焦点跑了"是最容易被当成 bug 的一类体验）。
      */
     attachTool(toolFrame) {
+      // BAH-2026-12-02：同一工具帧对象在每次 delta 的 sync 里都会被重复喂进来。
+      // 已渲染过就原样返回，不重建展开体（否则用户正在看的 body 每个 token 被换一次）。
+      const cached = toolNodes.get(toolFrame.callId)
+      if (cached !== undefined && cached.frame === toolFrame) return cached.node
       toolFrames.set(toolFrame.callId, toolFrame)
       const step = steps.find((item) => item.callId === toolFrame.callId)
       if (step === undefined) return null

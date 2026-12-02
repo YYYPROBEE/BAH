@@ -11,9 +11,10 @@
  * 2. **SSE 重连调度**：`connectEvents` 只负责一条连接的生命周期，指数退避与"回前台立即重连"
  *    在这里。刻意**不改共享层**——`transport.js` 正被并行「可观测性」线重写，
  *    改它就得替别人 `git add`（00 §10 明令禁止）；这里只 import 它的工厂，不是第二份实现。
- * 3. **delta 重放过滤**：`DeltaFrame` 没有 `seq`（只有 `kind/at/text`），store 对它是
+ * 3. **delta 重放过滤**：`DeltaFrame` 没有 `seq`（只有 `kind/at/text/deltaId`），store 对它是
  *    `streamText += text` 的**累加**语义而非键控替换 ⇒ 重连补发的 delta 会把文本重复一遍。
- *    对策是按 `at` 单调过滤（方案文档写的"按 seq 过滤"与帧契约不符，已登记 §9 偏差）。
+ *    当前服务端下发 `deltaId`，幂等判定在 store（按 ID 去重）；只有旧宿主（无 `deltaId`）
+ *    才退回按 `at` 单调过滤（见 `onFrame`）。
  */
 
 import { clear, el, icon } from '../dom.js'
@@ -383,6 +384,9 @@ export function createMobileShell(deps) {
     dataset: { role: 'feed-conversation' },
     'aria-live': 'polite',
     'aria-atomic': 'false',
+    // BAH-2026-12-02：只播报新增节点；草稿的 textContent 每 delta 改写，
+    // 若把 `text` 也算作相关变化，读屏会逐段重复朗读（与桌面同一条判据）。
+    'aria-relevant': 'additions',
   })
   const resultHost = el('div', { dataset: { role: 'feed-result' } })
   const echoHost = el('div', { dataset: { role: 'feed-echo' } })
@@ -478,6 +482,7 @@ export function createMobileShell(deps) {
   quickHost.append(
     renderQuickActions({
       onPick: (text) => {
+        if (refuseSend()) return Promise.resolve({ ok: false, code: 'client-busy' })
         echoUserMessage(text)
         return submitTurn(text)
       },
@@ -621,6 +626,7 @@ export function createMobileShell(deps) {
         onRate: (value) => feedbackDeps.rate(model.frame, value),
         suggestions,
         onPick: (text) => {
+          if (refuseSend()) return Promise.resolve({ ok: false, code: 'client-busy' })
           echoUserMessage(text)
           return submitTurn(text)
         },
@@ -641,12 +647,22 @@ export function createMobileShell(deps) {
 
   let lastSeq = 0
   let lastDeltaAt = 0
+  /**
+   * BAH-2026-12-02：发送闸上提到壳。
+   * 旧实现只有 composer 自己检查 `inFlight / running / blockedUntil`，常用业务、
+   * 答后追问、服务面板和选择题都能绕过，于是一轮未收口时还能再发一条。
+   */
+  let turnRunning = false
+  let sendInFlight = false
+  let sendBlockedUntil = 0
   let attempts = 0
   let emptyReconnects = 0
   let framesSinceConnect = 0
   let online = false
   let stopped = true
   let connection = null
+  /** 上一次看到的会话号（宿主重启会换）：用于更新顶栏并提示"会话已重置"。 */
+  let lastSessionId = null
   let reconnectTimer = null
   let unsubscribe = null
   /** 最后一次收到服务端心跳（SSE `event: heartbeat`）的时刻。 */
@@ -735,6 +751,18 @@ export function createMobileShell(deps) {
 
   /** 全量同步（幂等；每帧都可能触发一次）。 */
   function sync(state) {
+    // BAH-2026-12-02：宿主重启会换 sessionId。顶栏必须跟着换，并在"换过"时明说，
+    // 否则用户会以为还在原会话里（桌面壳已有同款提示）。
+    if (state.sessionId !== null && state.sessionId !== lastSessionId) {
+      if (lastSessionId !== null) {
+        // 旧会话的 pending 回显不属于新会话：不清掉会永久停在"发送中"。
+        for (const entry of echoes.values()) entry.node.remove()
+        echoes.clear()
+        composer?.showError('会话已重置（服务重启），此前的对话不再显示。', true)
+      }
+      lastSessionId = state.sessionId
+      layout.setSession(state.sessionId)
+    }
     feed.begin()
     // BAH-2026-11-29-007：快照缺席 = 显式清场（在分发前算好"这次快照里有什么"）。
     // 工具映射每次从帧集合重建：只增不清会把上一轮的工具结果泄漏进这一轮。
@@ -803,6 +831,7 @@ export function createMobileShell(deps) {
     const running = state.frames.some(
       (frame) => frame.kind === 'turn' && frame.phase === 'start' && !hasEnd(state.frames, frame.turn),
     )
+    turnRunning = running
     // 对话完成才在末尾出反馈与追问；运行中 / 流式草稿 / 接管中都不出。
     syncAnswerFooter(
       answerFooterModel(state.frames, {
@@ -905,6 +934,9 @@ export function createMobileShell(deps) {
       showUnstable(false)
       store.setStatus('online')
       store.setFault(null)
+      // 断线期间可能发生了转人工/交回：重连后重新拉一次权威摘要，
+      // 否则横幅会一直停在断线前的状态（快照里的 handoff 帧按设计不点亮横幅）。
+      void controls?.refresh()
       return
     }
     online = false
@@ -972,13 +1004,45 @@ export function createMobileShell(deps) {
     openConnection()
   }
 
+  /** 统一发送判据：在飞 / 本轮未收口 / 429 倒计时，任一成立就拒绝新的发送。 */
+  function sendGateReason() {
+    if (sendInFlight) return '上一条消息仍在发送中，请稍候。'
+    if (turnRunning) return '本轮尚未结束，请等待回答完成。'
+    if (Date.now() < sendBlockedUntil) return '操作太频繁，请稍后再试。'
+    return null
+  }
+
+  /** 入口在落本地回显**之前**调用：被拒绝时不留下一条假的"发送中"气泡。 */
+  function refuseSend() {
+    const reason = sendGateReason()
+    if (reason === null) return false
+    composer?.showError(reason, true)
+    return true
+  }
+
   async function submitTurn(text) {
-    // 发送即回到最新位置；回答开始后只滚到正文顶部一次，不再跟随增长。
-    prepareUserSendScroll()
-    const result = uiErrorOf(await api.turn(text))
-    if (result.ok === true) restoreEcho(text)
-    else markEchoFailed(text)
-    return result
+    const blocked = sendGateReason()
+    if (blocked !== null) return { ok: false, code: 'client-busy', message: blocked }
+    sendInFlight = true
+    try {
+      // 发送即回到最新位置；回答开始后只滚到正文顶部一次，不再跟随增长。
+      prepareUserSendScroll()
+      const result = uiErrorOf(await api.turn(text))
+      if (result.ok === true) restoreEcho(text)
+      else markEchoFailed(text)
+      // 429 的封锁必须对其他入口同样生效：composer 的倒计时是视图态，
+      // 这里保存时间窗，quick action / follow-up / choice 共用同一判据。
+      if (result.code === 'turn-rate-limited') {
+        const seconds = Number(result.retryAfterSeconds ?? 0)
+        if (seconds > 0) {
+          sendBlockedUntil = Date.now() + seconds * 1000
+          composer?.setSendBlocked(seconds)
+        }
+      }
+      return result
+    } finally {
+      sendInFlight = false
+    }
   }
 
   /**
@@ -1022,6 +1086,8 @@ export function createMobileShell(deps) {
   function retryEcho(text) {
     const node = echoes.get(text)?.node
     if (node === undefined) return
+    // 与其他入口同一把闸：倒计时/在飞/本轮未收口时，不要把"发送中"又点亮一次。
+    if (refuseSend()) return
     node.dataset.failed = 'false'
     node.classList.remove('message--failed')
     const meta = node.querySelector('.message__seq')
@@ -1083,6 +1149,7 @@ export function createMobileShell(deps) {
       body: renderAssistPanel({
         onPick: async (text) => {
           services.close()
+          if (refuseSend()) return
           echoUserMessage(text)
           await submitTurn(text)
         },

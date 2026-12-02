@@ -189,9 +189,11 @@ export function mountApp(options) {
     class: 'conversation',
     id: 'conversation',
     'aria-label': '对话流',
-    // BAH-024：新回答/审批结论到达时让读屏播报（polite，节制而非逐帧打断）
+    // BAH-024：新回答/审批结论到达时让读屏播报（polite，节制而非逐帧打断）。
+    // BAH-2026-12-02：只认 `additions`——含 `text` 时，流式草稿的每个 delta 改写
+    // 文本节点都会被当成播报事件，读屏会被整段重复朗读。草稿本身另有 aria-hidden。
     'aria-live': 'polite',
-    'aria-relevant': 'additions text',
+    'aria-relevant': 'additions',
   })
   const dagBox = el('div', {
     class: 'panel__section',
@@ -200,6 +202,8 @@ export function mountApp(options) {
     'aria-labelledby': 'tab-dag',
   })
   const auditSummary = el('div', { class: 'panel__summary' })
+  /** 上次渲染摘要用的审计签名：delta 不产生审计帧，不必每个 token 重建一次。 */
+  let auditSummaryKey = null
   const auditList = el('ol', { class: 'audit__list', id: 'panel-audit' })
   const auditBox = el('div', {
     class: 'panel__section panel__section--audit',
@@ -272,7 +276,7 @@ export function mountApp(options) {
       class: 'ds-btn ds-btn--ghost ds-btn--sm',
       type: 'button',
       disabled: true,
-      title: '会话分叉属（未落地）；此处显式禁用，避免假装可用',
+      title: '会话分叉（未落地）；此处显式禁用，避免假装可用',
     },
     [icon('back', 14), '回到上一步'],
   )
@@ -568,6 +572,14 @@ export function mountApp(options) {
       const result = await api.verify(ticketId)
       if (!result.ok) notify(`验证失败：${result.reason}`, 'danger')
       return result
+    },
+    // 用户在网络未知时手动收起：结论到达后只用一条 toast 交代，不把弹窗重新拉回来。
+    onClosed(frame) {
+      const label = frame.label ?? frame.decision
+      notify(`审批结论：${String(label)}`, frame.decision === 'allowed-once' ? 'info' : 'warning')
+    },
+    onDismiss() {
+      notify('已收起；审批结果到达后会另行提示', 'info')
     },
   })
 
@@ -930,12 +942,21 @@ export function mountApp(options) {
     )
 
     // 一律以"最后一轮是否还在跑"决定收口块：运行中 / 流式草稿 / 接管中都不出反馈与追问。
-    const running = state.frames.some(
-      (frame) =>
-        frame.kind === 'turn' &&
-        frame.phase === 'start' &&
-        !state.frames.some((other) => other.kind === 'turn' && other.turn === frame.turn && other.phase === 'end'),
-    )
+    // 单遍收集 start/end，避免对每个 turn 再全量扫一遍（旧实现 O(n²)，每个 delta 都跑）。
+    const startedTurns = new Set()
+    const endedTurns = new Set()
+    for (const frame of state.frames) {
+      if (frame.kind !== 'turn') continue
+      if (frame.phase === 'start') startedTurns.add(frame.turn)
+      else if (frame.phase === 'end') endedTurns.add(frame.turn)
+    }
+    let running = false
+    for (const turn of startedTurns) {
+      if (!endedTurns.has(turn)) {
+        running = true
+        break
+      }
+    }
 
     // 草稿气泡
     const draft = conversation.querySelector('[data-draft="true"]')
@@ -970,7 +991,12 @@ export function mountApp(options) {
 
     // ④ 审计（升序，保持因果阅读顺序）
     const audits = state.frames.filter((frame) => frame.kind === 'audit')
-    auditSummary.replaceChildren(renderAuditSummary(state.frames), renderAuditCounts(state.frames))
+    // 摘要/计数只依赖 audit 帧：同一个签名不重建（流式期间每个 delta 都会 sync）。
+    const summaryKey = `${String(audits.length)}:${String(audits[audits.length - 1]?.seq ?? '')}`
+    if (summaryKey !== auditSummaryKey) {
+      auditSummaryKey = summaryKey
+      auditSummary.replaceChildren(renderAuditSummary(state.frames), renderAuditCounts(state.frames))
+    }
     if (audits.length === 0) {
       if (auditList.firstChild === null) auditList.append(renderAuditEmpty())
     } else {
@@ -984,7 +1010,8 @@ export function mountApp(options) {
       if (frame.kind === 'approval-closed') approvals.close(frame)
     }
     const pending = pendingApproval(state.frames)
-    if (pending !== null) approvals.show(pending)
+    // 用 `offer` 而不是 `show`：用户在网络未知时收起的那张票，不该被下一次 sync 弹回来。
+    if (pending !== null) approvals.offer(pending)
     // BAH-2026-11-29-007：快照缺席 = 显式清场。
     // 快照里已没有待应答票据时，旧弹窗必须关闭（不提交任何 decision），
     // 否则新会话里还挂着一张可提交的旧票 = 误解为当前有效授权。

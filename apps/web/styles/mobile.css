@@ -46,6 +46,8 @@ body {
   position: relative;
   display: flex;
   flex-direction: column;
+  /* 老内核不认 dvh：先给 vh 兜底，支持的环境再用 dvh 覆盖。 */
+  height: 100vh;
   height: 100dvh;
   background: var(--bg-base-default);
   color: var(--text-default);
@@ -604,7 +606,7 @@ body {
 }
 
 .m-goal__title { font-size: var(--body-base-strong-font-size); line-height: var(--body-base-strong-line-height); font-weight: var(--body-base-strong-font-weight); }
-.m-goal__amount { font-family: var(--font-family-mono); color: var(--text-secondary); }
+.m-goal__amount { font-family: var(--font-family-mono); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 
 .m-todo-slot {
   display: flex;
@@ -746,6 +748,7 @@ body {
   justify-content: center;
   padding: 0;
   border: none;
+  background: var(--bg-overlay-l4);
   background: color-mix(in srgb, var(--special-black) 40%, transparent);
   opacity: 0;
   transition: opacity 200ms ease-out;
@@ -758,6 +761,7 @@ body {
 .m-sheet {
   width: 100%;
   max-width: none;
+  max-height: calc(100vh - env(safe-area-inset-top) - var(--spacer-32));
   max-height: calc(100dvh - env(safe-area-inset-top) - var(--spacer-32));
   border-radius: var(--radius-12) var(--radius-12) var(--radius-0) var(--radius-0);
   border-bottom: none;
@@ -827,7 +831,7 @@ body {
   line-height: var(--body-sm-line-height);
 }
 
-.m-sheet-countdown time { font-family: var(--font-family-mono); }
+.m-sheet-countdown time { font-family: var(--font-family-mono); font-variant-numeric: tabular-nums; }
 
 /* 剩余 ≤60s：前景换错误色（不改字号、不改几何，00 §5.8「状态变化不得改变几何尺寸」） */
 .m-sheet-countdown--urgent { color: var(--status-error-default); }
@@ -1199,7 +1203,7 @@ body {
 }
 
 .m-effects__name { font-weight: var(--body-sm-strong-font-weight); }
-.m-effects__amount { font-family: var(--font-family-mono); }
+.m-effects__amount { font-family: var(--font-family-mono); font-variant-numeric: tabular-nums; }
 .m-effects__meta { margin-left: auto; color: var(--text-tertiary); font-size: var(--body-xs-font-size); }
 
 /* ────────────────────────────── 焦点与动效降级（00 §5.9 / §5.8） */
@@ -1778,6 +1782,7 @@ body {
   pointer-events: auto;
   display: flex;
   align-items: flex-end;
+  background: var(--bg-overlay-l4);
   background: color-mix(in srgb, var(--special-black) 40%, transparent);
 }
 
@@ -1853,6 +1858,7 @@ body {
   display: grid;
   place-items: center;
   flex: 1 1 auto;
+  min-height: 100vh;
   min-height: 100dvh;
   padding: var(--spacer-24);
   padding-top: calc(var(--spacer-24) + env(safe-area-inset-top));

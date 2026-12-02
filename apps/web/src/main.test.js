@@ -126,6 +126,8 @@ describe('mountApp · 独立运行（T-WEB-008）', () => {
     expect(root.querySelector('#composer')).not.toBeNull()
     expect(root.querySelector('#overlay-root')).not.toBeNull()
     expect(root.querySelector('.conversation__empty')).not.toBeNull()
+    // 只播报新增节点：流式草稿的 textContent 变化不应触发朗读。
+    expect(root.querySelector('#conversation').getAttribute('aria-relevant')).toBe('additions')
   })
 
   it('快照到达后四视图同时有内容', () => {

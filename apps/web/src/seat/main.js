@@ -64,7 +64,10 @@ export function mountSeat(options) {
 
   async function onClaim() {
     if (api === null) return
+    const gen = sessionGen
     const result = await api.claim()
+    // BAH-2026-12-02：旧 token 的迟到响应不得改新会话。
+    if (gen !== sessionGen) return
     if (handleAuth(result)) return
     if (!result.ok) {
       notify(`认领失败：${String(result.code)}`, 'danger')
@@ -76,7 +79,9 @@ export function mountSeat(options) {
 
   async function onSend(text) {
     if (api === null) return { ok: false, code: 'no-session' }
+    const gen = sessionGen
     const result = await api.say(text)
+    if (gen !== sessionGen) return { ok: false, code: 'stale-session' }
     if (handleAuth(result)) return result
     // 不乐观渲染：成功与否都等 SSE 推 handoff/operator-message
     if (result.ok) void refreshSummary()
@@ -85,7 +90,9 @@ export function mountSeat(options) {
 
   async function onResume(handover) {
     if (api === null) return { ok: false, code: 'no-session' }
+    const gen = sessionGen
     const result = await api.resume(handover)
+    if (gen !== sessionGen) return { ok: false, code: 'stale-session' }
     if (handleAuth(result)) return result
     if (result.ok) {
       summary = result.data
@@ -295,7 +302,10 @@ export function mountSeat(options) {
 
   async function beat() {
     if (api === null) return
+    const gen = sessionGen
     const result = await api.heartbeat()
+    // 旧 token 的 401 不能把刚登录的新会话注销掉。
+    if (gen !== sessionGen) return
     if (handleAuth(result)) return
     if (result.ok) {
       heartbeat = result.data

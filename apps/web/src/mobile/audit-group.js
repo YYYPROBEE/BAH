@@ -13,6 +13,8 @@ import { renderAudit, renderAuditCounts } from '../views/audit.js'
 export function createAuditGroup(host) {
   let expanded = false
   let frames = []
+  /** 上一次渲染的帧签名（shell 每次 sync 都会 filter 出新数组，引用比较不够）。 */
+  let lastKey = null
 
   const title = el('span', { class: 'audit-group__title', text: '过程记录' })
   let counts = renderAuditCounts([])
@@ -66,6 +68,10 @@ export function createAuditGroup(host) {
   return {
     node,
     update(next) {
+      // 每个 delta 都会 sync 一次；审计帧没变就不重建 counts/明细。
+      const key = next.length === 0 ? '' : `${next.length}:${String(next[0]?.seq ?? '')}:${String(next[next.length - 1]?.seq ?? '')}`
+      if (key === lastKey) return
+      lastKey = key
       frames = next
       render()
     },

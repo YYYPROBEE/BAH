@@ -99,6 +99,14 @@ export function createStore() {
   const frames = new Map()
   /** 键 → 插入顺序（Map 本身有顺序，保留一份便于快照替换）。 */
   let order = []
+  /**
+   * BAH-2026-12-02：帧数组的缓存。
+   *
+   * `state()` 每次都 `order.map(...)` 会返回**新数组**，让消费方的
+   * `state.frames !== lastRender.frames` 永远为真——坐席台因此每个 delta 都整表重画。
+   * 这里只在 `put` / 快照 / reset 时失效，未变化时返回同一个只读数组。
+   */
+  let framesView = null
   /** 流式草稿（ephemeral）。 */
   let streamText = ''
   /** 连接状态：`connecting` / `online` / `offline`。 */
@@ -120,8 +128,11 @@ export function createStore() {
 
   /** 当前状态（只读快照；调用方不得改写）。 */
   function state() {
+    if (framesView === null) {
+      framesView = order.map((key) => frames.get(key)).filter(Boolean)
+    }
     return {
-      frames: order.map((key) => frames.get(key)).filter(Boolean),
+      frames: framesView,
       streamText,
       status,
       fault,
@@ -153,6 +164,7 @@ export function createStore() {
       if (incoming !== null && incoming === sessionId && snapshotSeq < lastSeq) return
       frames.clear()
       order = []
+      framesView = null
       handoff = null
       handoffWarn = null
       seenDeltas.clear()
@@ -200,6 +212,7 @@ export function createStore() {
   }
 
   function put(frame) {
+    framesView = null
     const key = frameKey(frame)
     if (!frames.has(key)) order.push(key)
     frames.set(key, frame)
@@ -222,6 +235,7 @@ export function createStore() {
   function reset() {
     frames.clear()
     order = []
+    framesView = null
     streamText = ''
     status = 'connecting'
     fault = null

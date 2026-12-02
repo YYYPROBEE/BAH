@@ -175,6 +175,8 @@ export function createApprovalSheet(host, handlers, deps = {}) {
   })
 
   let state = 'closed'
+  /** BAH-2026-12-02：decide 请求真的在飞时才禁止半途关闭（429 倒计时不在此列）。 */
+  let decideInFlight = false
   /** @type {null | { frame: any, ticketId: string, dialog: HTMLElement }} */
   let current = null
   /**
@@ -332,7 +334,9 @@ export function createApprovalSheet(host, handlers, deps = {}) {
     /** 本次打开的代次是否仍有效（半途关闭 / 换票 / 服务端关单后都为 false）。 */
     const alive = () =>
       gen === opGen && current !== null && current.ticketId === frame.ticketId && state !== 'closed'
-    const reasonRequired = frame.rejectReasonRequired === true
+    // 与桌面 `views/approval.js` 同口径：缺省 = 必填（fail-safe）。
+    // 旧实现 `=== true` 会在字段缺失时把拒绝理由降级成可选，审计口径与桌面分叉。
+    const reasonRequired = frame.rejectReasonRequired !== false
     const needsChallenge = frame.challenge !== undefined
     // BAH-2026-11-29-001：强验证门由 tier 决定，不是由 challenge 字段是否存在决定。
     // 红级缺 challenge 属于契约违例，必须 fail-closed：禁批准 + 常驻警示，decide 零调用。
@@ -494,14 +498,20 @@ export function createApprovalSheet(host, handlers, deps = {}) {
     async function submit(decision, reason) {
       if (submitting) return
       submitting = true
+      decideInFlight = true
       setState('submitting')
       syncInterlock()
       clearError()
       // 没有确认词就保持三参调用：既有渠道/测试的签名不受影响
-      const result =
-        confirmInput === null
-          ? await handlers.decide(frame.ticketId, decision, reason)
-          : await handlers.decide(frame.ticketId, decision, reason, confirmInput.value.trim())
+      let result
+      try {
+        result =
+          confirmInput === null
+            ? await handlers.decide(frame.ticketId, decision, reason)
+            : await handlers.decide(frame.ticketId, decision, reason, confirmInput.value.trim())
+      } finally {
+        decideInFlight = false
+      }
       // BAH-002：await 续体先核代次——抽屉已关/换票时，旧响应不得再写错误或恢复按钮
       if (!alive()) return
       if (result?.ok === true) {
@@ -758,6 +768,7 @@ export function createApprovalSheet(host, handlers, deps = {}) {
 
   function teardown() {
     opGen += 1
+    decideInFlight = false
     clearTimers()
     gesture?.destroy()
     gesture = null
@@ -773,6 +784,12 @@ export function createApprovalSheet(host, handlers, deps = {}) {
    */
   function closeByUser() {
     if (current === null) return
+    // BAH-2026-12-02：decide 在飞时禁止关闭。旧实现只禁了 X，Esc / 遮罩仍能关，
+    // 用户会以为"半途关闭 = 没提交"，而请求可能已经被服务端受理。
+    if (decideInFlight) {
+      showError('提交中，请等待服务端结果；此时关闭不会撤销已发出的请求。')
+      return
+    }
     const { frame } = current
     teardown()
     dismissed.set(frame.ticketId, frame)

@@ -334,6 +334,8 @@ export function renderDraft(text) {
     class: 'message message--assistant message--draft',
     dataset: { draft: 'true' },
     'aria-label': '助手正在输入',
+    // 草稿是 ephemeral 的可见过程，不是结论：不进 live region 的播报队列。
+    'aria-hidden': 'true',
   }, [
     el('div', { class: 'message__meta' }, [
       icon('bank', 14),

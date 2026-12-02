@@ -630,6 +630,31 @@ describe('底部抽屉审批', () => {
     await flush()
     expect(decide).toHaveBeenCalledTimes(1)
   })
+
+  it('BAH-2026-12-02：decide 在飞时 Esc 不关闭抽屉（半途关闭=零 decision 不能被违反）', async () => {
+    let release
+    decide.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, code: 'ok', message: '' })
+        }),
+    )
+    const sheet = mount()
+    q('approve').dispatchEvent(new Event('click'))
+    await flush()
+    expect(sheet.state).toBe('submitting')
+
+    q('sheet').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    // 抽屉仍开着：请求已经发出，关闭不会撤销它。
+    expect(sheet.state).toBe('submitting')
+    expect(q('sheet')).not.toBeNull()
+    expect(decide).toHaveBeenCalledTimes(1)
+
+    release()
+    await flush()
+    expect(decide).toHaveBeenCalledTimes(1)
+  })
 })
 
 /** 造一个 pointer 事件（jsdom 无 PointerEvent 构造器）。 */

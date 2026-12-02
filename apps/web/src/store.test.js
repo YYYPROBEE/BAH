@@ -24,6 +24,27 @@ describe('store · 帧归并', () => {
     expect(frames[0].state).toBe('done')
   })
 
+  it('帧数组引用稳定：delta 不重建，put/快照/reset 才换新数组', () => {
+    const store = createStore()
+    store.apply(notice(1))
+    const first = store.state().frames
+
+    store.apply({ kind: 'delta', at: 1, text: '你' })
+    // 流式 delta 不产生新帧：同一数组，坐席台的引用比较才有意义。
+    expect(store.state().frames).toBe(first)
+
+    store.apply(notice(2))
+    const afterNotice = store.state().frames
+    expect(afterNotice).not.toBe(first)
+
+    store.apply({ kind: 'snapshot', sessionId: 's', maxSeq: 2, frames: [notice(2)] })
+    const afterSnapshot = store.state().frames
+    expect(afterSnapshot).not.toBe(afterNotice)
+
+    store.reset()
+    expect(store.state().frames).not.toBe(afterSnapshot)
+  })
+
   it('快照整体替换（重连后不会半新半旧）', () => {
     const store = createStore()
     store.apply(notice(1))

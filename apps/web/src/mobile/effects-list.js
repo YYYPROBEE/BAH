@@ -62,6 +62,8 @@ export function createEffectsList(host) {
      * @param {Record<string, any>} frame `EffectsFrame`
      */
     append(frame) {
+      // 同轮同帧对象重复到达（每次 delta 的 sync 都会重放所有帧）：不必整表重画。
+      if (byTurn.get(frame.turn) === frame) return node
       byTurn.set(frame.turn, frame)
       rerender()
       return node

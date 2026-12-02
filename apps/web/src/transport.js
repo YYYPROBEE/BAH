@@ -7,6 +7,7 @@
  */
 
 import { readAuthMode } from './auth.js'
+import { readCookie } from './cookies.js'
 
 /**
  * 从页面读取服务端注入的访问 token。
@@ -38,25 +39,6 @@ function retryAfterOf(response) {
   const at = Date.parse(header)
   if (!Number.isFinite(at)) return undefined
   return Math.max(0, Math.ceil((at - Date.now()) / 1000))
-}
-
-/** 从 cookie 读 CSRF 令牌（W09 double-submit）；读不到返回空串。 */
-function readCookie(name) {
-  if (typeof document === 'undefined') return ''
-  for (const part of String(document.cookie ?? '').split(';')) {
-    const index = part.indexOf('=')
-    if (index < 0) continue
-    if (part.slice(0, index).trim() !== name) continue
-    const raw = part.slice(index + 1).trim()
-    // BAH-041：畸形百分号编码（`%E0%A4%A`）会让 decodeURIComponent 同步抛错，
-    // 整个页面在读取阶段就挂掉——解不开就按"没有令牌"处理（服务端 403 兜底）。
-    try {
-      return decodeURIComponent(raw)
-    } catch {
-      return ''
-    }
-  }
-  return ''
 }
 
 /**
@@ -227,6 +209,7 @@ export function createSessionControlClient(options = {}) {
  *   token?: string,
  *   retryDelayMs?: number,
  *   maxRetries?: number,
+ *   maxRetryDelayMs?: number,
  *   onFrame: (frame: unknown) => void,
  *   onHeartbeat?: () => void,
  *   onFault?: (fault: { code: string, reason: string }) => void,
@@ -237,7 +220,12 @@ export function connectEvents(options) {
   const base = options.base ?? ''
   const token = options.token ?? readWebToken()
   const retryDelayMs = options.retryDelayMs ?? 1000
-  const maxRetries = options.maxRetries ?? 10
+  // BAH-2026-12-02：缺省**不放弃**。旧值 10 次 × 1s 只有 10 秒窗口，
+  // 宿主重启/笔记本休眠超过 10 秒就会永久停在"已断开"，而文案仍承诺自动重连。
+  // 需要有限次数的壳（移动端自己调度退避）显式传 `maxRetries: 0`。
+  const maxRetries = options.maxRetries ?? Number.POSITIVE_INFINITY
+  /** 退避上限：指数增长到这里为止，避免 1s 间隔的无限重连风暴。 */
+  const maxRetryDelayMs = options.maxRetryDelayMs ?? 30_000
 
   /** 已收到帧里的最大 seq（续订点）。 */
   let maxSeq = options.since ?? 0
@@ -329,16 +317,17 @@ export function connectEvents(options) {
     source = null
   }
 
-  /** 退避重连：1s 一次，最多 `maxRetries` 次（放弃后状态停在"已断开"）。 */
+  /** 退避重连：1s 起、指数增长、30s 封顶；达到 `maxRetries` 才放弃。 */
   function scheduleReconnect() {
     if (closed || timer !== null) return
     if (attempts >= maxRetries) return
     attempts += 1
     detach()
+    const delay = Math.min(retryDelayMs * 2 ** Math.max(0, attempts - 1), maxRetryDelayMs)
     timer = setTimeout(() => {
       timer = null
       open()
-    }, retryDelayMs)
+    }, delay)
   }
 
   function open() {
@@ -356,7 +345,10 @@ export function connectEvents(options) {
         openWithQuery(`&ticket=${encodeURIComponent(ticket)}`)
       })
       .catch(() => {
-        // 换票失败按连接失败处理：走同一套退避重连，不静默卡死
+        // 换票失败按连接失败处理：先明确告诉界面"离线"（否则首次加载遇到宿主未起
+        // 会永远停在"连接中"），再走同一套退避重连。
+        if (closed) return
+        options.onStatus?.('offline')
         scheduleReconnect()
       })
   }

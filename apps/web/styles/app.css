@@ -14,7 +14,9 @@
   --motion-base: 200ms;
   --motion-slow: 300ms;
   --motion-standard: cubic-bezier(0.2, 0, 0, 1);
-  /* 毛玻璃底色：令牌 + 透明度混合，不引入新色值 */
+  /* 毛玻璃底色：令牌 + 透明度混合，不引入新色值。
+     老内核不认 color-mix：先给不透明底色兜底，避免 header 变透明。 */
+  --surface-frosted: var(--bg-base-default);
   --surface-frosted: color-mix(in srgb, var(--bg-base-default) 82%, transparent);
 }
 
@@ -104,6 +106,8 @@ textarea {
 .app-shell {
   display: flex;
   flex-direction: column;
+  /* 老内核不认 dvh：先给 vh 兜底，支持的环境再用 dvh 覆盖。 */
+  height: 100vh;
   height: 100dvh;
   background: var(--bg-base-default);
 }
@@ -1370,6 +1374,8 @@ textarea {
   align-items: center;
   justify-content: center;
   padding: var(--spacer-24);
+  /* color-mix 不支持时退到浅色遮罩：仍然"变暗"，不会变成全透明。 */
+  background: var(--bg-overlay-l4);
   background: color-mix(in srgb, var(--special-black) 32%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
@@ -1909,6 +1915,7 @@ textarea {
 .seat-shell {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
   height: 100dvh;
   background: var(--bg-base-default);
 }
@@ -2834,6 +2841,7 @@ textarea {
   display: grid;
   place-items: center;
   padding: var(--spacer-24);
+  background: var(--bg-overlay-l4);
   background: color-mix(in srgb, var(--special-black) 40%, transparent);
 }
 
@@ -3005,8 +3013,9 @@ textarea {
   flex: none;
   padding: var(--spacer-2) var(--spacer-8);
   border-radius: var(--radius-8);
-  background: var(--bg-brand);
-  color: var(--text-onbrand);
+  /* 品牌色稀缺：徽标不是主行动点，用中性表面（与文件头的口径一致）。 */
+  background: var(--bg-overlay-l2);
+  color: var(--text-secondary);
   font-size: var(--body-xs-font-size);
   line-height: var(--body-xs-line-height);
 }

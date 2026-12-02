@@ -50,6 +50,8 @@ function clock(ms) {
  * @param {{
  *   onDecision: (ticketId: string, decision: string, reason?: string) => Promise<any>,
  *   onVerify: (ticketId: string) => Promise<any>,
+ *   onClosed?: (frame: Record<string, any>) => void,
+ *   onDismiss?: () => void,
  * }} handlers
  */
 export function createApprovalController(root, handlers) {
@@ -61,6 +63,12 @@ export function createApprovalController(root, handlers) {
    * 用户已收起确认面 / 换票后，旧异步结果不得再改 UI 或提交结论。
    */
   let opGen = 0
+  /**
+   * BAH-2026-12-02：被用户主动收起的票（结果未知时）。
+   * `offer()`（store 同步驱动的"提议打开"）尊重它，`show()`（显式意图）会清除它。
+   * 没有这层，网络未知后一收起，下一次 sync 又会把同一张票弹回来。
+   */
+  const dismissed = new Set()
 
   function destroy() {
     opGen += 1
@@ -68,6 +76,14 @@ export function createApprovalController(root, handlers) {
     clearInterval(current.timer)
     current.node.remove()
     current = null
+  }
+
+  /** 收起当前弹窗（**不提交任何结论**），并记住"用户不想再看到它自动重开"。 */
+  function dismiss() {
+    if (current === null) return
+    dismissed.add(current.ticketId)
+    destroy()
+    handlers.onDismiss?.()
   }
 
   /**
@@ -78,6 +94,8 @@ export function createApprovalController(root, handlers) {
   function show(frame) {
     // 同一票据重复推送（重连补发）不重开，避免把用户输入冲掉
     if (current !== null && current.ticketId === frame.ticketId) return current.node
+    // 显式打开 = 用户改主意了：撤销"不再自动重开"。
+    dismissed.delete(frame.ticketId)
     destroy()
 
     const gen = opGen
@@ -99,6 +117,14 @@ export function createApprovalController(root, handlers) {
       'aria-label': '拒绝理由',
     })
     const hint = el('p', { class: 'approval__hint', role: 'status' })
+    // 结果未知时的唯一出口：收起（不提交）。没有它，用户会被全屏模态锁到票据 TTL。
+    const dismissButton = el('button', {
+      class: 'ds-btn ds-btn--ghost ds-btn--sm approval__dismiss',
+      type: 'button',
+      hidden: true,
+      text: '收起（结果未知）',
+      onclick: () => dismiss(),
+    })
     // 打字确认（删除 / 撤销类操作）：前端只做提示与提前拦截，**判定在服务端**。
     // 注入文本可以推动用户点"确认"，推不动用户打出一个指定的词。
     const confirmText = frame.confirmText
@@ -126,6 +152,8 @@ export function createApprovalController(root, handlers) {
     // 红级挑战是否已通过；提交是否在飞。两者决定"批准"入口与 Esc 是否可用。
     let verified = false
     let submitting = false
+    /** 结果未知（请求可能已到达服务端）：允许收起，但不得恢复批准/拒绝入口。 */
+    let unknown = false
     const needsChallenge = frame.challenge !== undefined
     // BAH-2026-11-29-001：强验证门由 tier 决定，不是由 challenge 字段是否存在决定。
     // 红级缺 challenge 属于契约违例（渠道/投影异常），必须 fail-closed：
@@ -224,6 +252,11 @@ export function createApprovalController(root, handlers) {
             type: 'button',
             'aria-label': '关闭（视为取消）',
             onclick: async () => {
+              // 结果未知：X 的语义是"收起"，不是"再表一次态"——票据可能已被服务端裁决。
+              if (unknown) {
+                dismiss()
+                return
+              }
               // 与 Esc 同口径：结论已生效后这张票在服务端不存在了，再 submit 只会拿回
               // "没有待应答的票据"，把一句吓人的失败糊在结果卡上（2026-10-31 走查）。
               // 这时 X 的语义就是"收起"，不是"再表一次态"。
@@ -261,6 +294,7 @@ export function createApprovalController(root, handlers) {
           }),
           reasonInput,
           hint,
+          dismissButton,
           ...(challengeBox === null ? [] : [challengeBox]),
           ...(confirmInput === null ? [] : [confirmInput]),
           el('p', {
@@ -301,7 +335,13 @@ export function createApprovalController(root, handlers) {
     overlay.addEventListener('click', (event) => {
       const onBackdrop = pressedOnBackdrop && event.target === overlay
       pressedOnBackdrop = false
-      if (onBackdrop) void submit('cancelled')
+      if (!onBackdrop) return
+      // 结果未知：遮罩只收起，不提交"取消"（受理与否未知，再表决会打架）。
+      if (unknown) {
+        dismiss()
+        return
+      }
+      void submit('cancelled')
     })
     const startedAt = Date.now()
     const timer = setInterval(() => {
@@ -312,7 +352,8 @@ export function createApprovalController(root, handlers) {
     async function submit(decision, reason) {
       // 在飞锁：批准 / 拒绝 / 关闭 / Esc 都走这里，否则第二次结论会以
       // `already-decided` 被服务端驳回，前端弹"提交失败"和已生效的结论打架。
-      if (submitting) return
+      // 结果未知后同样禁止再提交：票据可能已被受理，任何二次表决都是重复扣款风险。
+      if (submitting || unknown) return
       submitting = true
       approve.disabled = true
       reject.disabled = true
@@ -328,8 +369,12 @@ export function createApprovalController(root, handlers) {
       if (result.ok) return
       // BAH-2026-11-29-004：网络错误 = **结果未知**，不是"确定失败"。
       // 请求可能已到达服务端并执行，此时恢复重试 = 诱导重复扣款。
-      // 保持按钮禁用与在飞锁，等 `approval-closed` 权威帧（重连快照）来收尾。
+      // BAH-2026-12-02：保持批准/拒绝禁用，但**解除在飞锁**并给"收起"出口——
+      // 旧实现让 submitting 永远为 true，Esc/X/遮罩全被挡回，用户只能刷新页面。
       if (result.status === 0 || result.code === 'network-error') {
+        unknown = true
+        submitting = false
+        dismissButton.hidden = false
         hint.textContent = '网络中断，结果未知：请勿重复提交，等待服务端结论（重连后自动同步）。'
         return
       }
@@ -354,7 +399,9 @@ export function createApprovalController(root, handlers) {
       }
       if (event.key === 'Escape') {
         event.preventDefault()
-        void submit('cancelled')
+        // 结果未知：Esc 只收起，不提交结论。
+        if (unknown) dismiss()
+        else void submit('cancelled')
         return
       }
       if (event.key !== 'Tab') return
@@ -386,12 +433,19 @@ export function createApprovalController(root, handlers) {
    * @param {Record<string, any>} frame `approval-closed`
    */
   function close(frame) {
+    // 用户已收起（结果未知）的票：结论只用一条 toast 交代，不重新弹窗抢焦点。
+    if (dismissed.has(frame.ticketId)) {
+      dismissed.delete(frame.ticketId)
+      handlers.onClosed?.(frame)
+      return
+    }
     if (current === null || current.ticketId !== frame.ticketId) return
     clearInterval(current.timer)
     // 结论文案以帧里的 `label` 为准（服务端已按 `decision` 译好），前端不再维护第二份映射。
     const label = frame.label ?? DECISION_LABEL[frame.decision] ?? frame.decision
     const hint = current.node.querySelector('.approval__hint')
-    if (hint !== null) hint.textContent = '结论已生效'
+    // 读屏靠 role=status 播报结论：只说“结论已生效”等于没说批准还是拒绝。
+    if (hint !== null) hint.textContent = `结论已生效：${String(label)}`
     const dialog = current.node.querySelector('.approval')
     if (dialog !== null) {
       dialog.dataset.state = frame.decision
@@ -440,7 +494,26 @@ export function createApprovalController(root, handlers) {
     current.ticketId = `${frame.ticketId}:closed`
   }
 
-  return { show, close, clear: destroy, isOpen: () => current !== null && current.closed !== true }
+  /**
+   * 由 store 同步驱动的"提议打开"：尊重用户在网络未知时的手动收起。
+   * `show()` 是显式意图（点提醒条 / 测试），必须打开。
+   */
+  function offer(frame) {
+    if (dismissed.has(frame.ticketId)) return null
+    return show(frame)
+  }
+
+  return {
+    show,
+    offer,
+    dismiss,
+    close,
+    clear() {
+      dismissed.clear()
+      destroy()
+    },
+    isOpen: () => current !== null && current.closed !== true,
+  }
 }
 
 /** 普通字段。 */

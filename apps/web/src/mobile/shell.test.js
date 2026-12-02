@@ -737,6 +737,27 @@ describe('客户侧信任件（移动壳）', () => {
     expect(root.querySelector('[data-role="quick-entry"]').hidden).toBe(true)
   })
 
+  it('对话 live region 只播报新增（避免流式逐段朗读）', async () => {
+    await start()
+    const host = root.querySelector('[data-role="feed-conversation"]')
+    expect(host.getAttribute('aria-relevant')).toBe('additions')
+    push({ kind: 'delta', at: 1, text: '你' })
+    expect(root.querySelector('[data-draft="true"]').getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('本轮未收口时，服务面板的业务入口不再发第二条（发送闸在壳上）', async () => {
+    await start()
+    push({ kind: 'turn', seq: 1, at: 1, turn: 1, phase: 'start' })
+    root.querySelector('[data-role="services"]').click()
+
+    const dialog = root.querySelector('[role="dialog"]')
+    dialog.querySelector('[data-role="quick-action"]').dispatchEvent(new Event('click'))
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
+
+    expect(api.turn).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-role="composer-error"]').textContent).toContain('本轮尚未结束')
+  })
+
   it('安全提醒可收起，且偏好落存储', async () => {
     await start()
     expect(root.querySelector('[data-role="safety-banner"]')).not.toBeNull()

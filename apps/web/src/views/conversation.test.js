@@ -106,6 +106,8 @@ describe('对话流 · 草稿与空态', () => {
   it('草稿带 data-draft（供装配层替换）', () => {
     const node = renderDraft('已经为您')
     expect(node.dataset.draft).toBe('true')
+    // 草稿是可见过程、不是结论：不进 live region 的播报队列。
+    expect(node.getAttribute('aria-hidden')).toBe('true')
     expect(node.textContent).toContain('生成中')
     expect(node.textContent).toContain('已经为您')
   })

@@ -17,6 +17,7 @@
  * 4. **纯原生 JS**（`verify-web` 禁框架 / 禁 CDN）。
  */
 
+import { readCookie } from './cookies.js'
 import { el } from './dom.js'
 
 /** CSRF double-submit 的 cookie 名（与 `web/csrf.ts` 同源）。 */
@@ -60,17 +61,6 @@ const STATUS_TEXT = {
   503: '服务暂时不可用，请稍后重试。',
   504: '服务响应超时，请稍后重试。',
   501: '本部署没有装配交易密码能力。',
-}
-
-/** 读 cookie（CSRF double-submit 需要同源脚本回填请求头）。 */
-function readCookie(name) {
-  if (typeof document === 'undefined') return ''
-  for (const part of String(document.cookie ?? '').split(';')) {
-    const index = part.indexOf('=')
-    if (index < 0) continue
-    if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim())
-  }
-  return ''
 }
 
 /** 读服务端注入的 meta（读不到返回空串）。 */

@@ -15,6 +15,7 @@
  */
 
 import { BRAND } from './brand.js'
+import { readCookie } from './cookies.js'
 import { el } from './dom.js'
 
 /** 登录态失败时的统一文案（A2：不给"用户不存在"）。 */
@@ -25,17 +26,6 @@ export function readAuthMode() {
   if (typeof document === 'undefined') return ''
   const meta = document.querySelector('meta[name="bah-auth-mode"]')
   return meta?.getAttribute('content') ?? ''
-}
-
-/** 读 cookie（登录请求要带 CSRF 的 double-submit）。 */
-function readCookie(name) {
-  if (typeof document === 'undefined') return ''
-  for (const part of String(document.cookie ?? '').split(';')) {
-    const index = part.indexOf('=')
-    if (index < 0) continue
-    if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim())
-  }
-  return ''
 }
 
 /** 发一个同源 JSON 请求（带上 CSRF 头；不抛，返回 `{ok,status,data}`）。 */

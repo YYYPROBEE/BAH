@@ -16,6 +16,11 @@ const STATE = {
   pending: { label: '待执行', tone: 'warning', icon: 'clock' },
   done: { label: '已完成', tone: 'success', icon: 'check' },
   denied: { label: '已拦截', tone: 'danger', icon: 'error' },
+  // BAH-2026-12-02：失败/未知必须有独立视图。
+  // 旧实现把任何未知 state 回退成 pending（时钟 + "待执行"），把"执行失败/状态未知"
+  // 画成"还没开始"，是资金动作上最容易误导的一类呈现。
+  failed: { label: '执行失败', tone: 'danger', icon: 'error' },
+  unknown: { label: '状态未知', tone: 'neutral', icon: 'clock' },
 }
 
 /** 权限级别文案。 */
@@ -63,8 +68,8 @@ function disclaimerTextOf(raw) {
  * @returns {HTMLElement}
  */
 export function renderTool(frame) {
-  // 未知状态退回"待执行"：否则会产出 `tool-card--undefined` 这种没有样式的类。
-  const stateKey = STATE[frame.state] === undefined ? 'pending' : frame.state
+  // 未知状态给独立视图；只有契约内的 pending 才显示"待执行"。
+  const stateKey = STATE[frame.state] === undefined ? 'unknown' : frame.state
   const state = STATE[stateKey]
   const stateLabel = frame.reasonKind === 'failed' ? '执行失败' : state.label
   const card = frame.card
