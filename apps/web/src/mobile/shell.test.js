@@ -633,6 +633,32 @@ describe('createMobileShell（装配与重连）', () => {
     expect(shell.echoes.size).toBe(0)
   })
 
+  it('同文本连发两次保留两条回显，回流帧各撤一条（BAH-2026-12-02）', async () => {
+    await start()
+    const choice = (seq, callId) => ({
+      kind: 'choice',
+      seq,
+      at: seq,
+      callId,
+      prompt: '你要办什么？',
+      options: [{ id: 'o1', label: '查余额' }],
+      allowFreeText: true,
+    })
+    push(choice(10, 'call-1'))
+    root.querySelector('[data-role="choice-option"]').dispatchEvent(new Event('click'))
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
+    push(choice(12, 'call-2'))
+    root.querySelector('[data-role="choice-option"]').dispatchEvent(new Event('click'))
+    for (let index = 0; index < 8; index += 1) await Promise.resolve()
+
+    expect(shell.echoes.size).toBe(2)
+    // 帧必须按 seq 递增推：store 的单调闸会正确丢弃乱序帧（这里不测那条）。
+    push({ kind: 'message', seq: 13, at: 13, role: 'user', blocks: [{ type: 'text', text: '查余额' }] })
+    expect(shell.echoes.size).toBe(1)
+    push({ kind: 'message', seq: 14, at: 14, role: 'user', blocks: [{ type: 'text', text: '查余额' }] })
+    expect(shell.echoes.size).toBe(0)
+  })
+
   it('snapshot 帧整体替换：不残留上一份状态的节点', async () => {
     await start()
     push(dagFrame(1))

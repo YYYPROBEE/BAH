@@ -500,7 +500,12 @@ export function createMobileShell(deps) {
 
   /** 本地回显（D6 点选 / chips）：等服务端把 user/message 回流后由 sync 撤掉。
    *  BAH-2026-11-29-017：带**创建时的 seq**——历史里同文本的消息不能撤掉新的一条 pending。 */
+  /**
+   * 本地回显：id → `{ id, text, node, atSeq, consumed }`。
+   * BAH-2026-12-02：键从"文本"改为"本地 id"——同文本连发两次不能再合并成一条。
+   */
   const echoes = new Map()
+  let nextEchoId = 0
 
   /**
    * 滚动策略与桌面同源：发送后把最新一条用户消息钉在视口顶部，回答从它下面长出来；
@@ -815,17 +820,22 @@ export function createMobileShell(deps) {
 
     // 回显去重：服务端把用户消息回流成 message 帧之后，本地那条 pending 回显就该消失。
     // BAH-017：按 **seq 之后** 的同文本帧匹配——历史里说过同一句话不能把新 pending 撤掉。
-    const echoed = new Map()
+    // BAH-2026-12-02：一条回流帧只撤一条回显（同文本连发两次时，两条各撤各的）。
+    const userFrames = []
     for (const frame of state.frames) {
       if (frame.kind !== 'message' || frame.role !== 'user') continue
       const text = (frame.blocks ?? []).map((block) => block.text ?? '').join('')
       const seq = typeof frame.seq === 'number' ? frame.seq : Number.POSITIVE_INFINITY
-      echoed.set(text, Math.max(echoed.get(text) ?? 0, seq))
+      userFrames.push({ text, seq })
     }
-    for (const [text, entry] of echoes) {
-      if ((echoed.get(text) ?? 0) <= entry.atSeq) continue
-      entry.node.remove()
-      echoes.delete(text)
+    userFrames.sort((left, right) => left.seq - right.seq)
+    for (const frame of userFrames) {
+      for (const [id, entry] of echoes) {
+        if (entry.text !== frame.text || frame.seq <= entry.atSeq) continue
+        entry.node.remove()
+        echoes.delete(id)
+        break
+      }
     }
 
     const running = state.frames.some(
@@ -1020,16 +1030,18 @@ export function createMobileShell(deps) {
     return true
   }
 
-  async function submitTurn(text) {
+  async function submitTurn(text, echoId) {
     const blocked = sendGateReason()
     if (blocked !== null) return { ok: false, code: 'client-busy', message: blocked }
+    // 闸通过后才认领回显：被拒绝的发送不该把"发送中"那条标成已消费。
+    const targetEcho = echoId ?? takeEchoFor(text)
     sendInFlight = true
     try {
       // 发送即回到最新位置；回答开始后只滚到正文顶部一次，不再跟随增长。
       prepareUserSendScroll()
       const result = uiErrorOf(await api.turn(text))
-      if (result.ok === true) restoreEcho(text)
-      else markEchoFailed(text)
+      if (result.ok === true) restoreEcho(targetEcho)
+      else markEchoFailed(targetEcho)
       // 429 的封锁必须对其他入口同样生效：composer 的倒计时是视图态，
       // 这里保存时间窗，quick action / follow-up / choice 共用同一判据。
       if (result.code === 'turn-rate-limited') {
@@ -1051,9 +1063,10 @@ export function createMobileShell(deps) {
    * 不把失败气泡删掉：用户刚说完一句话它凭空消失，比看见"发送失败"更让人慌。
    * 服务端最终仍以 `user/message` 帧为准，成功回流时 sync 会把回显撤掉。
    */
-  function markEchoFailed(text) {
-    const node = echoes.get(text)?.node
-    if (node === undefined) return
+  function markEchoFailed(id) {
+    const entry = echoes.get(id)
+    if (entry === undefined) return
+    const node = entry.node
     node.dataset.failed = 'true'
     node.classList.add('message--failed')
     const meta = node.querySelector('.message__seq')
@@ -1066,40 +1079,58 @@ export function createMobileShell(deps) {
         dataset: { role: 'echo-retry' },
         text: '重试发送',
       })
-      retry.addEventListener('click', () => retryEcho(text))
+      retry.addEventListener('click', () => retryEcho(id))
       node.append(retry)
     }
     retry.hidden = false
   }
 
-  function restoreEcho(text) {
-    const node = echoes.get(text)?.node
-    if (node === undefined || node.dataset.failed !== 'true') return
-    node.dataset.failed = 'false'
-    node.classList.remove('message--failed')
-    const meta = node.querySelector('.message__seq')
+  function restoreEcho(id) {
+    const entry = echoes.get(id)
+    if (entry === undefined || entry.node.dataset.failed !== 'true') return
+    entry.node.dataset.failed = 'false'
+    entry.node.classList.remove('message--failed')
+    const meta = entry.node.querySelector('.message__seq')
     if (meta !== null) meta.textContent = '发送中'
-    const retry = node.querySelector('[data-role="echo-retry"]')
+    const retry = entry.node.querySelector('[data-role="echo-retry"]')
     if (retry !== null) retry.hidden = true
   }
 
-  function retryEcho(text) {
-    const node = echoes.get(text)?.node
-    if (node === undefined) return
+  function retryEcho(id) {
+    const entry = echoes.get(id)
+    if (entry === undefined) return
     // 与其他入口同一把闸：倒计时/在飞/本轮未收口时，不要把"发送中"又点亮一次。
     if (refuseSend()) return
-    node.dataset.failed = 'false'
-    node.classList.remove('message--failed')
-    const meta = node.querySelector('.message__seq')
+    entry.node.dataset.failed = 'false'
+    entry.node.classList.remove('message--failed')
+    const meta = entry.node.querySelector('.message__seq')
     if (meta !== null) meta.textContent = '发送中'
-    const retry = node.querySelector('[data-role="echo-retry"]')
+    const retry = entry.node.querySelector('[data-role="echo-retry"]')
     if (retry !== null) retry.hidden = true
-    void submitTurn(text)
+    // 显式带 id：同文本可能有多条 pending，不能靠"再找一次"猜是哪条。
+    void submitTurn(entry.text, id)
+  }
+
+  /**
+   * 取该文本**最新一条未被提交消费**的回显。
+   *
+   * BAH-2026-12-02：回显从"按文本去重"改成"按本地 id"。
+   * 同文本连发两次时，第二句不再复用第一句的节点；`consumed` 保证
+   * 每一次 `submitTurn` 认领一条，不会两条请求都改同一个气泡。
+   */
+  function takeEchoFor(text) {
+    const entries = [...echoes.entries()]
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const [id, entry] = entries[index]
+      if (entry.text !== text || entry.consumed === true) continue
+      entry.consumed = true
+      return id
+    }
+    return undefined
   }
 
   function echoUserMessage(text) {
-    const existing = echoes.get(text)
-    if (existing !== undefined) return existing.node
+    const id = `echo-${String(++nextEchoId)}`
     const node = el('article', {
       class: 'message message--user',
       dataset: { role: 'echo', pending: 'true' },
@@ -1108,7 +1139,7 @@ export function createMobileShell(deps) {
       el('div', { class: 'bubble__body' }, [el('p', { class: 'bubble__text', text })]),
     ])
     // 记录创建时的续订点：回流帧必须**晚于**它才算"这条已落账"
-    echoes.set(text, { node, atSeq: lastSeq })
+    echoes.set(id, { id, text, node, atSeq: lastSeq, consumed: false })
     echoHost.append(node)
     prepareUserSendScroll()
     return node
