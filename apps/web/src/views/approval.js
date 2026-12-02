@@ -506,6 +506,8 @@ export function createApprovalController(root, handlers) {
     show,
     offer,
     dismiss,
+    /** 这张票是否被用户收起过（供壳层显示"重新打开"入口）。 */
+    isSuppressed: (ticketId) => dismissed.has(ticketId),
     close,
     clear() {
       dismissed.clear()

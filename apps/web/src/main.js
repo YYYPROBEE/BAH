@@ -128,6 +128,35 @@ export function mountApp(options) {
   }
 
   const sessionLabel = el('span', { class: 'app-header__session', text: '会话 —' })
+  /**
+   * BAH-2026-12-02：被收起的待审批票据的**重开入口**。
+   *
+   * 网络未知时允许用户收起弹窗（否则只能刷新页面），但请求可能根本没到服务端、
+   * 票据仍在待应答集合里。没有这个入口，收起就等于永久放弃这笔授权。
+   * 语义与移动壳的"去确认"提醒条一致：只对**待应答**票据显示，结论到达后消失。
+   */
+  let pendingApprovalFrame = null
+  /** 顶栏"待确认"入口的显隐：只对**被收起且仍待应答**的票显示。 */
+  function syncApprovalReminder() {
+    const frame = pendingApprovalFrame
+    approvalReminder.hidden = frame === null || !approvals.isSuppressed(frame.ticketId)
+  }
+  const approvalReminder = el(
+    'button',
+    {
+      class: 'ds-btn ds-btn--secondary ds-btn--sm app-header__approval',
+      type: 'button',
+      hidden: true,
+      dataset: { role: 'approval-reminder' },
+      title: '有一笔待确认的操作已收起，点击重新打开',
+      onClick: () => {
+        if (pendingApprovalFrame === null) return
+        approvals.show(pendingApprovalFrame)
+        syncApprovalReminder()
+      },
+    },
+    [icon('warning', 14), '待确认'],
+  )
   const statusDot = el('span', { class: 'app-header__status is-connecting' }, [
     el('span', { class: 'app-header__dot' }),
     el('span', { class: 'app-header__status-text', text: STATUS.connecting.label }),
@@ -380,6 +409,7 @@ export function mountApp(options) {
       ]),
       safetyBanner,
       el('div', { class: 'app-header__meta' }, [
+        approvalReminder,
         sessionLabel,
         statusDot,
         ...(newConversationTool === null ? [] : [newConversationTool]),
@@ -579,6 +609,8 @@ export function mountApp(options) {
       notify(`审批结论：${String(label)}`, frame.decision === 'allowed-once' ? 'info' : 'warning')
     },
     onDismiss() {
+      // 收起后断网可能一直不恢复：提醒入口必须**立刻**出现，不能等下一帧。
+      syncApprovalReminder()
       notify('已收起；审批结果到达后会另行提示', 'info')
     },
   })
@@ -992,7 +1024,8 @@ export function mountApp(options) {
     // ④ 审计（升序，保持因果阅读顺序）
     const audits = state.frames.filter((frame) => frame.kind === 'audit')
     // 摘要/计数只依赖 audit 帧：同一个签名不重建（流式期间每个 delta 都会 sync）。
-    const summaryKey = `${String(audits.length)}:${String(audits[audits.length - 1]?.seq ?? '')}`
+    // 签名带上会话号与首/末 seq：换会话后长度与末位 seq 偶然相同也不会读到上一份摘要。
+    const summaryKey = `${String(state.sessionId ?? '')}:${String(audits.length)}:${String(audits[0]?.seq ?? '')}:${String(audits[audits.length - 1]?.seq ?? '')}`
     if (summaryKey !== auditSummaryKey) {
       auditSummaryKey = summaryKey
       auditSummary.replaceChildren(renderAuditSummary(state.frames), renderAuditCounts(state.frames))
@@ -1016,6 +1049,9 @@ export function mountApp(options) {
     // 快照里已没有待应答票据时，旧弹窗必须关闭（不提交任何 decision），
     // 否则新会话里还挂着一张可提交的旧票 = 误解为当前有效授权。
     else if (approvals.isOpen()) approvals.clear()
+    // 收起不等于放弃：待应答票据被收起时，顶栏留一个"待确认"入口（结论到达后随 pending 消失）。
+    pendingApprovalFrame = pending
+    syncApprovalReminder()
 
     // ⑥ 状态
     const status = STATUS[state.status] ?? STATUS.connecting

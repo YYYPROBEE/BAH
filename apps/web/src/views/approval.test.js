@@ -572,3 +572,24 @@ describe('BAH-2026-11-29-004 · 网络错误 = 结果未知（不得恢复重试
     expect(closed).toHaveLength(1)
   })
 })
+
+describe('BAH-2026-12-02 · 收起后的重开入口（isSuppressed）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('dismiss 记抑制；show 是显式意图，必须清除抑制并重新打开', () => {
+    const frame = approval()
+    const { root, controller } = setup(frame)
+
+    controller.dismiss()
+    expect(root.querySelector('.approval-backdrop')).toBeNull()
+    expect(controller.isSuppressed(frame.ticketId)).toBe(true)
+    // 自动提议仍尊重收起（否则断线重连会把弹窗反复弹回来）。
+    expect(controller.offer(frame)).toBeNull()
+
+    controller.show(frame)
+    expect(controller.isSuppressed(frame.ticketId)).toBe(false)
+    expect(root.querySelector('.approval-backdrop')).not.toBeNull()
+  })
+})

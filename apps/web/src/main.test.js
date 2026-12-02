@@ -174,6 +174,47 @@ describe('mountApp · 独立运行（T-WEB-008）', () => {
     expect(root.querySelector('[role="dialog"]').textContent).toContain('未执行')
   })
 
+  it('审批结果未知可收起，顶栏"待确认"能重新打开（收起不等于放弃授权）', async () => {
+    const api = fakeApi({
+      decide: async () => ({ ok: false, status: 0, code: 'network-error', reason: 'fetch failed' }),
+    })
+    const { root, transport } = mount(api)
+    transport.push({
+      kind: 'approval',
+      seq: 9,
+      at: 9,
+      ticketId: 'ticket:call-2',
+      callId: 'call-2',
+      name: 'transfer_create',
+      operation: '转账',
+      amountText: '¥800.00',
+      amountConfirmed: true,
+      payeeName: '王建国',
+      tier: 'yellow',
+      rejectReasonRequired: true,
+    })
+
+    const approve = root.querySelector('.approval .ds-btn--brand')
+    approve.click()
+    await vi.waitFor(() => {
+      expect(root.querySelector('.approval__hint').textContent).toContain('结果未知')
+    })
+
+    // 收起只关界面，不提交任何结论。
+    const dismiss = root.querySelector('.approval__dismiss')
+    expect(dismiss.hidden).toBe(false)
+    dismiss.click()
+    expect(root.querySelector('.approval')).toBeNull()
+
+    // 断网时不会再有 sync：提醒入口必须立刻出现，否则用户只能刷新。
+    const reminder = root.querySelector('[data-role="approval-reminder"]')
+    expect(reminder).not.toBeNull()
+    expect(reminder.hidden).toBe(false)
+    reminder.click()
+    expect(root.querySelector('.approval')).not.toBeNull()
+    expect(root.querySelector('[data-role="approval-reminder"]').hidden).toBe(true)
+  })
+
   it('choice 帧渲染成可点的选择题卡；点选发的是选项 label，不本地造气泡', async () => {
     const api = fakeApi()
     const { root, transport } = mount(api)
