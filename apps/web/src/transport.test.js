@@ -214,6 +214,35 @@ describe('transport · SSE 续订（§8）', () => {
     transport.close()
   })
 
+  it('坏帧：报 fault 并 since=0 重同步；60s 内最多 3 次（不做重连风暴）', async () => {
+    vi.useFakeTimers()
+    const faults = []
+    const { transport } = await connect({ onFault: (fault) => faults.push(fault) })
+    FakeEventSource.instances[0].emit('frame', { data: '{not-json' })
+    await flushMicro()
+
+    expect(faults.at(-1)?.code).toBe('frame-unparsable')
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(FakeEventSource.instances[1].url).toBe('/api/events?since=0&ticket=sse-ticket-1')
+
+    // 再坏 4 次：窗口内只允许 3 次主动重同步，第 4 次只报 fault、不再建连。
+    for (let index = 0; index < 4; index += 1) {
+      FakeEventSource.instances.at(-1).emit('frame', { data: '{bad' })
+      await flushMicro()
+    }
+    expect(FakeEventSource.instances).toHaveLength(4)
+    transport.close()
+  })
+
+  it('seq 跳号是正常的（投影会跳过不产生帧的事件），不得据此重连', async () => {
+    const { transport } = await connect()
+    const first = FakeEventSource.instances[0]
+    first.emit('frame', { data: JSON.stringify({ kind: 'snapshot', maxSeq: 5, frames: [] }) })
+    first.emit('frame', { data: JSON.stringify({ kind: 'notice', seq: 9, at: 9, level: 'info', title: '跳号' }) })
+    expect(FakeEventSource.instances).toHaveLength(1)
+    transport.close()
+  })
+
   it('password 模式断线 401 探测：会话失效 → 不再重连并交回登录门', async () => {
     vi.useFakeTimers()
     document.head.innerHTML = '<meta name="bah-auth-mode" content="password" />'

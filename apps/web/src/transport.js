@@ -234,6 +234,29 @@ export function connectEvents(options) {
   let timer = null
   let closed = false
   let probing = false
+  /**
+   * BAH-2026-12-02：坏帧的自愈次数。
+   *
+   * 注意**不能**按 `seq > maxSeq + 1` 判缺口：`projector.apply()` 对每个会话事件
+   * 都推进 `event.seq`，但只有产生投影的事件才 `publish`，所以 Web 帧的 seq 天然跳号。
+   * 真正会丢帧的路径只有"JSON 解析失败"——这时重连一次拿全量快照，把洞补上。
+   */
+  let parseFaults = 0
+  let parseWindowAt = 0
+  const MAX_PARSE_RESYNCS = 3
+  const PARSE_RESYNC_WINDOW_MS = 60_000
+
+  /** 60s 窗口内最多主动重同步 3 次：坏帧持续存在时不做无限重连风暴。 */
+  function allowParseResync() {
+    const at = Date.now()
+    if (at - parseWindowAt > PARSE_RESYNC_WINDOW_MS) {
+      parseWindowAt = at
+      parseFaults = 0
+    }
+    if (parseFaults >= MAX_PARSE_RESYNCS) return false
+    parseFaults += 1
+    return true
+  }
 
   /** 推进一步续订点（`snapshot` 带 `maxSeq`，其余帧带 `seq`）。 */
   const remember = (frame) => {
@@ -242,13 +265,29 @@ export function connectEvents(options) {
   }
 
   const handleFrame = (event) => {
+    let frame
     try {
-      const frame = JSON.parse(event.data)
-      remember(frame)
-      options.onFrame(frame)
+      frame = JSON.parse(event.data)
     } catch {
-      // 一帧坏掉不能打断整个流：丢掉这一帧，连接继续
+      // 一帧坏掉不能打断整个流，但也不能静默丢：报一次 fault，并重连拿快照补洞。
+      options.onFault?.({ code: 'frame-unparsable', reason: '收到一帧无法解析的数据，已丢弃并重新同步' })
+      if (allowParseResync()) resync()
+      return
     }
+    remember(frame)
+    options.onFrame(frame)
+  }
+
+  /** 主动丢弃当前连接、从 `since=0` 重开：服务端会先发全量快照。 */
+  function resync() {
+    if (closed) return
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    detach()
+    maxSeq = 0
+    open()
   }
 
   const handleFault = (event) => {
