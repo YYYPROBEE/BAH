@@ -165,6 +165,7 @@
         "ds-slider--progress",
         "ds-switch",
         "ds-switch__thumb",
+        "ds-switch__track",
         "ds-textarea"
       ]
     },

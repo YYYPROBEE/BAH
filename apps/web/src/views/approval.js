@@ -15,6 +15,7 @@
  */
 
 import { el, icon } from '../dom.js'
+import { keepFocusInside, trapTab } from '../focus.js'
 
 /** 结论 → 文案。 */
 const DECISION_LABEL = {
@@ -73,6 +74,7 @@ export function createApprovalController(root, handlers) {
   function destroy() {
     opGen += 1
     if (current === null) return
+    current.releaseFocus?.()
     clearInterval(current.timer)
     current.node.remove()
     current = null
@@ -242,6 +244,8 @@ export function createApprovalController(root, handlers) {
         role: 'dialog',
         'aria-modal': 'true',
         'aria-labelledby': 'approval-title',
+        // 无子项时承接焦点（focusin 兜底的目标）
+        tabindex: '-1',
         dataset: { ticketId: frame.ticketId },
       },
       [
@@ -405,25 +409,17 @@ export function createApprovalController(root, handlers) {
         return
       }
       if (event.key !== 'Tab') return
-      const focusables = [...dialog.querySelectorAll('button, textarea, input, [tabindex]:not([tabindex="-1"])')]
-        .filter((node) => node.disabled !== true)
-      if (focusables.length === 0) return
-      const first = focusables[0]
-      const last = focusables[focusables.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
+      // 统一焦点工具：包含 summary、activeElement 不在列表内时强制回列表。
+      trapTab(event, dialog)
     }
     dialog.addEventListener('keydown', onKeydown)
 
     root.append(overlay)
+    // 焦点跑到弹窗外（脚本移动 / 关闭后仍残留）时拉回；结论生效后自动失效。
+    const releaseFocus = keepFocusInside(dialog, () => alive())
     reject.focus()
 
-    current = { ticketId: frame.ticketId, node: overlay, timer }
+    current = { ticketId: frame.ticketId, node: overlay, timer, releaseFocus }
     return overlay
   }
 
@@ -492,6 +488,9 @@ export function createApprovalController(root, handlers) {
     // 结论已生效：弹窗只剩"关掉它"，不再是"待应答"（`isOpen()` 的口径）。
     current.closed = true
     current.ticketId = `${frame.ticketId}:closed`
+    // 非模态结果卡不再吞焦点。
+    current.releaseFocus?.()
+    current.releaseFocus = null
   }
 
   /**

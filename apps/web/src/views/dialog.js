@@ -6,6 +6,7 @@
  */
 
 import { el, icon } from '../dom.js'
+import { focusablesIn, keepFocusInside, trapTab } from '../focus.js'
 
 let nextId = 1
 
@@ -20,12 +21,10 @@ export function createDialog(host, options = {}) {
   let panel = null
   let restoreFocus = null
   let open = false
+  let releaseFocus = null
 
   function focusables() {
-    if (panel === null) return []
-    return [...panel.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')].filter(
-      (node) => node.hidden !== true && node.disabled !== true,
-    )
+    return focusablesIn(panel)
   }
 
   function onKey(event) {
@@ -35,18 +34,7 @@ export function createDialog(host, options = {}) {
       close()
       return
     }
-    if (event.key !== 'Tab') return
-    const list = focusables()
-    if (list.length === 0) return
-    const first = list[0]
-    const last = list[list.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
-    }
+    trapTab(event, panel)
   }
 
   /** 关闭（可重复调用）。 */
@@ -57,6 +45,8 @@ export function createDialog(host, options = {}) {
     backdrop.replaceChildren()
     panel = null
     document.removeEventListener('keydown', onKey)
+    releaseFocus?.()
+    releaseFocus = null
     const target = restoreFocus
     restoreFocus = null
     target?.focus?.()
@@ -86,6 +76,7 @@ export function createDialog(host, options = {}) {
       role: 'dialog',
       'aria-modal': 'true',
       'aria-labelledby': titleId,
+      tabindex: '-1',
       dataset: { role: 'dialog' },
     }, [
       el('header', { class: 'ui-dialog__head' }, [
@@ -98,6 +89,7 @@ export function createDialog(host, options = {}) {
     backdrop.hidden = false
     open = true
     document.addEventListener('keydown', onKey)
+    releaseFocus = keepFocusInside(panel, () => open)
     closeButton.focus()
   }
 

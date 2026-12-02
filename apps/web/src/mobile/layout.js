@@ -90,6 +90,9 @@ export function createLayout(root, deps = {}) {
     inset = measure()
     // CSSOM 写法（不是 style 属性）：CSP `style-src 'self'` 不管 CSSOM（§3.1 自查 / C5 探针）
     dock.style.transform = inset > 0 ? `translateY(-${String(inset)}px)` : ''
+    // BAH-2026-12-02：把同一个位移暴露给 CSS，让 `.m-feed` 的底部留白与
+    // `.m-sheet` 的底边一起避让。只移动 dock 会把最后一条消息/拒绝理由压在键盘下面。
+    root.style.setProperty('--m-keyboard-inset', `${String(inset)}px`)
     for (const fn of keyboardListeners) fn({ inset })
   }
 
@@ -127,6 +130,7 @@ export function createLayout(root, deps = {}) {
       viewport?.removeEventListener('resize', onResize)
       viewport?.removeEventListener('scroll', onResize)
       win?.removeEventListener('resize', onResize)
+      root.style.removeProperty('--m-keyboard-inset')
       keyboardListeners.clear()
     },
   }

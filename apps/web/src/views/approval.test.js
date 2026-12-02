@@ -180,6 +180,27 @@ describe('审批弹窗 · 六要素（T-WEB-003）', () => {
     const { root } = setup(approval())
     expect(document.activeElement.textContent).toContain('拒绝')
   })
+
+  it('焦点跑到弹窗外时拉回；结论生效后不再拦截（BAH-2026-12-02）', () => {
+    const { root, controller } = setup(approval())
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const dialog = root.querySelector('[role="dialog"]')
+    expect(dialog.contains(document.activeElement)).toBe(true)
+
+    controller.close({
+      kind: 'approval-closed',
+      ticketId: 'ticket:call-1',
+      decision: 'allowed-once',
+      label: '已批准（一次性）',
+    })
+    outside.focus()
+    outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(document.activeElement).toBe(outside)
+    outside.remove()
+  })
 })
 
 describe('审批弹窗 · 红级强验证', () => {

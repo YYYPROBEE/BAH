@@ -31,6 +31,17 @@ describe('帮助弹窗', () => {
     expect(document.activeElement).toBe(host.querySelector('[data-role="dialog-close"]'))
   })
 
+  it('焦点跑到弹窗外时拉回弹窗内（focusin 兜底，BAH-2026-12-02）', () => {
+    open()
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const panel = host.querySelector('[role="dialog"]')
+    expect(panel.contains(document.activeElement)).toBe(true)
+    outside.remove()
+  })
+
   it('Esc 关闭并把焦点还给打开前的元素', () => {
     const trigger = document.createElement('button')
     trigger.textContent = '打开'

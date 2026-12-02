@@ -62,6 +62,18 @@ describe('移动端历史面板', () => {
     expect(sheet.isOpen()).toBe(true)
   })
 
+  it('焦点跑到面板外时拉回（focusin 兜底，BAH-2026-12-02）', async () => {
+    const { sheet } = mount()
+    await sheet.open()
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(host.querySelector('.m-history-backdrop').contains(document.activeElement)).toBe(true)
+    outside.remove()
+    sheet.close()
+  })
+
   it('列表加载成功后渲染条目，点条目进只读回放', async () => {
     const { sheet, deps } = mount()
     await sheet.open()

@@ -11,6 +11,7 @@
  */
 
 import { el, icon } from '../dom.js'
+import { focusablesIn, keepFocusInside, trapTab } from '../focus.js'
 import { renderHistoryPanel, renderReadonlyView } from '../views/history.js'
 
 /** 关闭按钮的无障碍名（测试与读屏共用一份文案）。 */
@@ -27,15 +28,13 @@ export const HISTORY_CLOSE_LABEL = '关闭历史'
 export function createHistorySheet(host, deps) {
   let node = null
   let restoreFocus = null
+  let releaseFocus = null
   /** BAH-040：面板请求代次（列表/详情的旧响应不得覆盖后来打开的页面）。 */
   let requestGen = 0
 
-  /** 当前可聚焦项（BAH-025：模态面板必须有 Tab 陷阱）。 */
+  /** 当前可聚焦项（统一焦点工具：含 summary、排除 hidden 子树）。 */
   function focusables() {
-    if (node === null) return []
-    return [
-      ...node.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
-    ].filter((item) => item.hidden !== true && item.disabled !== true)
+    return focusablesIn(node)
   }
 
   function onKey(event) {
@@ -46,18 +45,7 @@ export function createHistorySheet(host, deps) {
       return
     }
     // BAH-025：Tab / Shift+Tab 在面板内循环，不落到背景页面
-    if (event.key !== 'Tab') return
-    const list = focusables()
-    if (list.length === 0) return
-    const first = list[0]
-    const last = list[list.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
-    }
+    trapTab(event, node)
   }
 
   /** 关闭（可重复调用；不依赖"当前在第几层"，一层就够）。 */
@@ -66,6 +54,8 @@ export function createHistorySheet(host, deps) {
     node.remove()
     node = null
     document.removeEventListener('keydown', onKey)
+    releaseFocus?.()
+    releaseFocus = null
     const target = restoreFocus
     restoreFocus = null
     target?.focus?.()
@@ -100,6 +90,7 @@ export function createHistorySheet(host, deps) {
         role: 'dialog',
         'aria-modal': 'true',
         'aria-label': '历史对话',
+        tabindex: '-1',
       },
       [
         el('section', { class: 'm-history' }, [
@@ -113,6 +104,7 @@ export function createHistorySheet(host, deps) {
     )
     host.append(node)
     document.addEventListener('keydown', onKey)
+    releaseFocus = keepFocusInside(node, () => node !== null)
     closeButton.focus()
   }
 

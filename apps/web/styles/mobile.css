@@ -46,6 +46,8 @@ body {
   position: relative;
   display: flex;
   flex-direction: column;
+  /* 软键盘位移由 layout.js 用 CSSOM 写入；缺省 0 保证无 JS/旧内核时布局不塌。 */
+  --m-keyboard-inset: 0px;
   /* 老内核不认 dvh：先给 vh 兜底，支持的环境再用 dvh 覆盖。 */
   height: 100vh;
   height: 100dvh;
@@ -103,6 +105,8 @@ body {
   gap: var(--spacer-16);
   /* 页面内边距 --spacer-16（00 §5.5 移动端明文；桌面是 --spacer-32） */
   padding: var(--spacer-16);
+  /* 软键盘顶起时给会话流留出同样的底部空间；否则最后一条消息会被停靠栏/键盘遮住。 */
+  padding-bottom: calc(var(--spacer-16) + var(--m-keyboard-inset, 0px));
 }
 
 /*
@@ -761,8 +765,10 @@ body {
 .m-sheet {
   width: 100%;
   max-width: none;
-  max-height: calc(100vh - env(safe-area-inset-top) - var(--spacer-32));
-  max-height: calc(100dvh - env(safe-area-inset-top) - var(--spacer-32));
+  max-height: calc(100vh - env(safe-area-inset-top) - var(--spacer-32) - var(--m-keyboard-inset, 0px));
+  max-height: calc(100dvh - env(safe-area-inset-top) - var(--spacer-32) - var(--m-keyboard-inset, 0px));
+  /* 软键盘弹起时整张抽屉上移，拒绝理由/确认词不被键盘覆盖。 */
+  margin-bottom: var(--m-keyboard-inset, 0px);
   border-radius: var(--radius-12) var(--radius-12) var(--radius-0) var(--radius-0);
   border-bottom: none;
   /* 入场：opacity + 4px 微位移，300ms 内完成（00 §5.8 明文抽屉同受 ≤4px 约束；

@@ -100,6 +100,8 @@ describe('移动布局', () => {
     expect(layout.keyboardInset()).toBe(300)
     expect(layout.regions.dock.style.transform).toBe('translateY(-300px)')
     expect(layout.regions.dock.getAttribute('style')).toContain('transform')
+    // 同一个位移也暴露给 CSS：feed 留白 + 抽屉上移都靠它。
+    expect(root.style.getPropertyValue('--m-keyboard-inset')).toBe('300px')
     layout.dispose()
   })
 
@@ -114,6 +116,7 @@ describe('移动布局', () => {
 
     expect(layout.keyboardInset()).toBe(0)
     expect(layout.regions.dock.style.transform).toBe('')
+    expect(root.style.getPropertyValue('--m-keyboard-inset')).toBe('0px')
     layout.dispose()
   })
 
@@ -190,5 +193,6 @@ describe('移动布局', () => {
     layout.dispose()
 
     expect(win.listenerCount()).toBe(0)
+    expect(root.style.getPropertyValue('--m-keyboard-inset')).toBe('')
   })
 })
